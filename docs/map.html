@@ -38,6 +38,7 @@
 import { Ecu } from './ecu/src/ecu.js';
 import { createEquatDemDriver, HOKKAIDO_DEM_URL } from './equat-dem.js';
 import { createReliefModule } from './relief-module.js';
+import { parseHash, formatHash } from './hash.js';
 
 const params = new URLSearchParams(location.search);
 const num = (k, d) => { const v = Number(params.get(k)); return Number.isFinite(v) && params.has(k) ? v : d; };
@@ -46,8 +47,12 @@ const bundle = params.get('bundle')
 const demUrl = params.get('dem') ?? HOKKAIDO_DEM_URL;
 const mode0 = params.get('mode') === 'tint' ? 'tint' : 'rrim';
 const density0 = Math.max(-1, Math.min(1, num('density', 0)));
-const scale0 = num('scale', 89000);
-const center0 = [num('lon', 140.8151), num('lat', 42.8375)]; // Mt Yotei
+// Hash (#S25000/lat/lon, scale denominator) wins over query scale/lat/lon;
+// mode/density stay in the query, so shared links carry both.
+const hash0 = parseHash(location.hash);
+const scale0 = hash0?.scale ?? num('scale', 89000);
+const center0 = hash0 ? [hash0.lon, hash0.lat]
+  : [num('lon', 140.8151), num('lat', 42.8375)]; // Mt Yotei
 
 try {
   const canvas = document.getElementById('map');
@@ -75,15 +80,28 @@ try {
       (relief.density > 0 ? '+' : '') + relief.density;
     const q = new URLSearchParams(location.search);
     q.set('mode', relief.mode); q.set('density', String(relief.density));
-    history.replaceState(null, '', '?' + q.toString());
+    history.replaceState(null, '', '?' + q.toString() + formatHash(map.view));
   };
   for (const m of ['rrim', 'tint'])
     btns[m].onclick = () => { relief.setMode(m); sync(); map.go({}); };
   densityEl.oninput = () => {
     relief.setDensity(Number(densityEl.value)); sync(); map.go({}); };
-  let settles = 0;
-  map.on('settle', () => { settles++; });
+  let settles = 0, hashTimer = 0;
+  const writeHash = () => { // replaceState: no history spam
+    const h = formatHash(map.view);
+    if (location.hash !== h)
+      history.replaceState(null, '', location.pathname + location.search + h);
+  };
+  map.on('settle', () => { settles++; writeHash(); });
+  addEventListener('hashchange', () => {
+    const p = parseHash(location.hash);
+    if (p && (Math.abs(p.scale - map.view.scale) > 0.5 ||
+        Math.abs(p.lat - map.view.center[1]) > 1e-5 ||
+        Math.abs(p.lon - map.view.center[0]) > 1e-5))
+      map.go({ scale: p.scale, center: [p.lon, p.lat] });
+  });
   map.on('draw', () => {
+    if (!hashTimer) hashTimer = setTimeout(() => { hashTimer = 0; writeHash(); }, 250);
     const cap = relief.capWarning;
     const st = relief.stats(), dem = st.dem;
     const s = `1:${Math.round(map.view.scale).toLocaleString('en')} · ` +

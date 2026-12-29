@@ -82,30 +82,34 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
   const renderedByMode = { rrim: 0, tint: 0 }; let lastTint = null, tintCalls = 0;
   let lastGlError = 0, stateDiffs = [];
   const missing = new Set(); let missingTiles = 0, droppedStaleJobs = 0, tileErrors = [];
+  const attempts = new Map(); let retriedJobs = 0, prefetchedJobs = 0;
+  const prefetchWanted = new Map(); // tileId -> req, low priority, cache-only
 
-  function request(tiles) { wanted.clear(); // new view replaces wanted set; shown old tiles stay while pending (pan/zoom no blank)
+  function request(tiles) { wanted.clear(); prefetchWanted.clear(); // new view replaces wanted set; shown old tiles stay while pending (pan/zoom no blank)
     for (const t of tiles) {
       if ((t.face ?? 1) !== 1) continue; // M4: skip that tile only (v1 face 1)
       const bucket = radiusForScale(t.scaleDenominator, t.order).bucket;
       const req = { ...t, face: 1, bucket, mode };
-      wanted.set(tileId(req), req); requests++; requestedOrders[req.order]=(requestedOrders[req.order]||0)+1;
+      (req.prefetch ? prefetchWanted : wanted).set(tileId(req), req); requests++; requestedOrders[req.order]=(requestedOrders[req.order]||0)+1;
       const keyPrefix = `${mode}/` + reliefKey(req, bucket, '');
       const ready = [...textures.map.entries()]
         .find(([k]) => k.startsWith(keyPrefix));
-      if (ready) { textures.get(ready[0]); shown.set(tileId(req), ready[1].value); continue; }
+      if (ready) { textures.get(ready[0]); if (!req.prefetch) shown.set(tileId(req), ready[1].value); continue; }
       if (missing.has(tileId(req))) continue; // M5: known missing, do not requeue
+      if (req.prefetch && textures.bytes > 0.85 * textures.limit) continue; // prefetch must not evict shown tiles
       const qk = `${mode}/` + reliefKey(req, bucket);
-      if (!queued.has(qk)) { queued.add(qk); queue.push(req); }
+      if (!queued.has(qk)) { queued.add(qk); queue.push(req); if (req.prefetch) prefetchedJobs++; }
     }
     // H2: drop queued jobs no longer wanted (old bucket/order/mode),
     // so current high-order tiles are not stuck behind stale work.
     for (let i = queue.length - 1; i >= 0; i--) {
-      const q = queue[i], w = wanted.get(tileId(q));
+      const q = queue[i], w = wanted.get(tileId(q)) ?? prefetchWanted.get(tileId(q));
       if (!w || w.bucket !== q.bucket || w.mode !== q.mode) {
         queued.delete(`${q.mode}/` + reliefKey(q, q.bucket));
         queue.splice(i, 1); droppedStaleJobs++;
       }
     }
+    queue.sort((a, b) => (a.prefetch ? 1 : 0) - (b.prefetch ? 1 : 0)); // stable: visible (leading-edge first) before prefetch
     if (!queue.length) for (const id of [...shown.keys()])
       if (!wanted.has(id)) shown.delete(id); // gauge/readout tile count = wanted
   }
@@ -141,9 +145,15 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
       const w = wanted.get(tileId(req));
       if (w?.bucket === req.bucket && w?.mode === req.mode)
         shown.set(tileId(req), entry);
-      } catch (e) { // M5: missing centre tile etc. -- settle as missing, keep going
-        missing.add(tileId(req)); missingTiles++;
-        if (tileErrors.length < 20) tileErrors.push(String(e.message || e));
+      } catch (e) { // only 'tile ... missing' (not in bundle) is permanent;
+        // transient Range/decode errors retry up to 3 attempts
+        const msg = String(e.message || e);
+        const n = (attempts.get(tileId(req)) ?? 0) + 1; attempts.set(tileId(req), n);
+        if (!/missing/.test(msg) && n < 3 && (wanted.has(tileId(req)) || prefetchWanted.has(tileId(req)))) {
+          const qk = `${req.mode}/` + reliefKey(req, req.bucket);
+          if (!queued.has(qk)) { queued.add(qk); queue.push(req); retriedJobs++; }
+        } else { missing.add(tileId(req)); missingTiles++; }
+        if (tileErrors.length < 20) tileErrors.push(msg);
       }
       done++;
     }
@@ -209,7 +219,7 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     get pending() { return queue.length; },
     stats() { return { mode, requests, rendered, renderedByMode, tintCalls, lastTint,
       requestedOrders, renderedOrders, staleServed, contextLosses, rebuilds,
-      pending: queue.length, shown: shown.size, wanted: wanted.size,
+      pending: queue.length, shown: shown.size, wanted: wanted.size, retriedJobs, prefetchedJobs, prefetchWanted: prefetchWanted.size,
       deferredTextures: deferredDelete.length, missingTiles, droppedStaleJobs, tileErrors,
       deferredTextureBytes: deferredDelete.reduce((s, v) => s + (v.size ?? 0) ** 2 * 4, 0),
       glError: lastGlError, stateDiffs,

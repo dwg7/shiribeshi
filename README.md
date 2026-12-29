@@ -51,5 +51,22 @@ code is copied.
 - Flicker fixes (2026-12-30 review): stale tiles are an underlay
   drawn before wanted tiles, stale queued jobs are dropped on
   request, relief textures use mipmaps, VAOs are cached per tile.
+  Remaining flicker was only in newly revealed area on horizontal
+  pan: ecu margin cells now become low-priority prefetch relief
+  tiles (skipped when the texture cache is over 85% full), and
+  visible tiles queue leading-edge first. Zoom-out into a ring
+  with no stale underlay can still flash flat ground.
+- Map URL hash is `#S25000/lat/lon` (scale denominator, not zoom);
+  relief mode and order density stay in the query string.
+- Deep verification (2026-12-30): shader vs Python reference
+  99.7-99.95% exact, max channel diff 1; dual-Jacobian slope error
+  mean 0.0026° on the Hakodate diagonal tile (single-J 0.142°);
+  hokkaido.equat Range reads decoded 271/271 present tiles across
+  8 locations x orders 7-13 (401 requests, 0.299% of the bundle);
+  odometer matched proxy measurement to the byte. Kushiro plain
+  texture is dominated by the 0.25 m height quantum (slope exactly
+  0° at 65.1% of pixels); tint and RRIM disagree maximally there.
+  Grid cache never hit in a long session (0 hits / 194 misses) --
+  its cap ratio is too small for reuse.
 - Face 1 only in v1; other faces and missing DEM tiles are skipped
   per tile, not fatal. Real-GPU frame time is unverified headless.

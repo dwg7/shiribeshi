@@ -35,7 +35,7 @@ export function renderRRIM(tile, {useHalo=true,forceSingleJacobian=false}={}){
  const dual=forceSingleJacobian?null:diagonalJacobians(tile.face,tile.order,tile.ix,tile.iy);
  const jac=dual?dual.equatorial:tile.jacobian;
  const h=useHalo?Math.max(haloWidth(radiusM,jac),dual?haloWidth(radiusM,dual.polar):0):0;
- const win=assembleHalo({face:tile.face,ix:tile.ix,iy:tile.iy,data:tile.heights},
+ const win=assembleHalo({face:tile.face,ix:tile.ix,iy:tile.iy,data:tile.heights,valid:tile.valid},
    useHalo?(tile.neighbours||{}):{}, h);
  const size=win.size;
  const elev=new Float32Array(win.data); // NaN where missing; mask marks it
@@ -55,7 +55,7 @@ export function renderRRIM(tile, {useHalo=true,forceSingleJacobian=false}={}){
  gl.activeTexture(gl.TEXTURE5); // restore unusual active unit before render
  renderer.render({elevationTexture:elevTex, validityTexture:maskTex,
    elevationFormat:'r32f', width:size, height:size,
-   jacobian:jac, jacobian2:dual?dual.polar:null, diagThreshold:dual?510+2*h:null, radius:radiusM});
+   jacobian:jac, jacobian2:dual?dual.polar:null, diagThreshold:dual?511+2*h:null, radius:radiusM});
  const after={viewport:[...gl.getParameter(gl.VIEWPORT)],blend:gl.isEnabled(gl.BLEND),
    blendSrc:gl.getParameter(gl.BLEND_SRC_RGB),colorMask:[...gl.getParameter(gl.COLOR_WRITEMASK)],
    activeTexture:gl.getParameter(gl.ACTIVE_TEXTURE),program:gl.getParameter(gl.CURRENT_PROGRAM)};

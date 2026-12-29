@@ -115,9 +115,9 @@ export function radiusForScale(scaleDenominator, order) {
   const rawM = SCREEN_RADIUS_PX * MM_PER_CSS_PX / 1000 * scaleDenominator;
   const sM = sampleMetres(order);
   const rawSamples = rawM / sM;
-  const bucket = Math.floor(2 * Math.log2(rawSamples / SCREEN_RADIUS_PX));
+  let bucket = Math.floor(2 * Math.log2(rawSamples / SCREEN_RADIUS_PX));
   let samples = SCREEN_RADIUS_PX * 2 ** (bucket / 2);
-  if (samples < 6) samples = 6;          // floor past order 13
+  if (samples < 6) { samples = 6; bucket = -3; } // floor: clamp bucket too, else identical textures re-render per bucket
   return { radiusM: samples * sM, radiusSamples: samples, bucket, rawM };
 }
 
@@ -160,7 +160,7 @@ export function assembleHalo(tile, neighbours, h) {
         const ox = x + dx * TILE + h;
         if (ox < 0 || ox >= size) continue;
         const v = src.data[y * TILE + x];
-        if (Number.isFinite(v)) {
+        if (Number.isFinite(v) && !(src.valid && !src.valid[y * TILE + x])) {
           data[oy * size + ox] = v;
           missing[oy * size + ox] = 0;
         } // NaN/Infinity heights stay missing, never reach the shader

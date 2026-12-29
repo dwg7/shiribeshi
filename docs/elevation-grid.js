@@ -19,7 +19,7 @@ export async function elevationGrid(driver, {face=1, order, ix, iy, scaleDenomin
   const dual = diagonalJacobians(face, order, ix, iy);
   const jacobians = dual ? [dual.equatorial, dual.polar] : [tile.jacobian];
   const halo = Math.max(...jacobians.map(J => haloWidth(radiusM, J)));
-  const win = assembleHalo({face, ix, iy, data: tile.heights}, neighbours, halo);
+  const win = assembleHalo({face, ix, iy, data: tile.heights, valid: tile.valid}, neighbours, halo);
   const elev = new Float32Array(win.data);
   for (let i = 0; i < elev.length; i++) if (!Number.isFinite(elev[i])) elev[i] = 0;
   const mask = new Uint8Array(win.size * win.size);
@@ -35,6 +35,6 @@ export async function elevationGrid(driver, {face=1, order, ix, iy, scaleDenomin
     jacobian: dual ? dual.equatorial : tile.jacobian,
     jacobian2: dual ? dual.polar : null,
     // pix.x+pix.y threshold for x+y=1 in window coords (diagonal tiles)
-    diagThreshold: dual ? 510 + 2*halo : null,
+    diagThreshold: dual ? 511 + 2*halo : null,
     radiusM, radiusSamples, bucket: sel.bucket };
 }

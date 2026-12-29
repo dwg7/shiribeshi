@@ -28,7 +28,7 @@ export function createReliefModule({ gl, driver, density = 0, opacity = 1, mode 
   const hatch = createRelief([]); hatch.opacity = opacity;
   const zoom = createZoomController({ density });
   let pumping = null, frames = 0, pumps = 0, errors = [], lastViewKey = '';
-  let capWarning = null, skippedNonFace1 = 0;
+  let capWarning = null, skippedNonFace1 = 0, prevCentroid = null;
   const frameLog = [];
   const maxTiles = Math.max(1, Math.floor(textureByteLimit / EST_TEXTURE_BYTES));
 
@@ -79,6 +79,30 @@ export function createReliefModule({ gl, driver, density = 0, opacity = 1, mode 
         while (tiles.length > maxTiles && order > 5) {
           order--;
           tiles = tilesFromCells(on?.length ? on : cells, scale, order);
+        }
+        // Prefetch: ecu margin cells (64px beyond screen) become
+        // low-priority cache-only relief tiles, so a horizontal pan's
+        // newly revealed strip is already rendered (real-device flicker
+        // was only there). Visible tiles stay first in the queue.
+        if (cells?.length && on?.length) {
+          const vis = new Set(tiles.map(t => `${t.order}/${t.ix}/${t.iy}`));
+          for (const t of tilesFromCells(cells, scale, order))
+            if (!vis.has(`${t.order}/${t.ix}/${t.iy}`)) tiles.push({ ...t, prefetch: true });
+        }
+        // Leading-edge first: sort visible tiles by projection on the
+        // pan direction (centroid shift since last request), so the
+        // newly exposed column renders before trailing tiles.
+        const visTiles = tiles.filter(t => !t.prefetch);
+        if (visTiles.length) {
+          const c = [visTiles.reduce((s, t) => s + t.ix, 0) / visTiles.length,
+                     visTiles.reduce((s, t) => s + t.iy, 0) / visTiles.length];
+          if (prevCentroid) {
+            const dx = c[0] - prevCentroid[0], dy = c[1] - prevCentroid[1];
+            if (dx || dy) tiles.sort((a, b) =>
+              ((a.prefetch ? 1 : 0) - (b.prefetch ? 1 : 0)) ||
+              ((b.ix * dx + b.iy * dy) - (a.ix * dx + a.iy * dy)));
+          }
+          prevCentroid = c;
         }
         capWarning = wantedTiles > maxTiles
           ? { requestedOrder: sel.order, effectiveOrder: order,
