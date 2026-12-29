@@ -1,0 +1,107 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HEALPix × Red Relief</title>
+<style>
+  body{margin:0;background:#0c0f14;color:#eaedeb;
+    font-family:system-ui,sans-serif;line-height:1.65}
+  main{max-width:760px;margin:0 auto;padding:40px 20px 64px}
+  h1{font-size:34px;line-height:1.25;margin:0 0 8px}
+  h2{font-size:20px;margin:34px 0 8px;color:#c96}
+  p,li{color:#d6dbd6}
+  a{color:#e8a37c}
+  .lede{font-size:18px;color:#eaedeb}
+  .open{display:inline-block;background:#7a2d20;color:#fff;text-decoration:none;
+    border-radius:6px;padding:12px 22px;font-size:17px;margin:14px 0}
+  figure{margin:22px 0}
+  figure img{width:100%;border:1px solid #3a463c;border-radius:8px;display:block}
+  figcaption{color:#b0b8b1;font-size:13px;margin-top:6px}
+  .views a{margin-right:16px;white-space:nowrap}
+  footer{border-top:1px solid #3a463c;margin-top:44px;padding-top:16px;
+    font-size:13px;color:#b0b8b1}
+  code{background:#1c221d;border-radius:3px;padding:1px 5px}
+</style>
+<main>
+  <h1>HEALPix × Red Relief</h1>
+  <p class="lede">A web map of Hokkaido drawn on the ellipsoid itself —
+  EqualTiles (HEALPix, authalic latitude) tiles, a scale denominator
+  instead of a zoom level, and terrain relief painted over the land:
+  the Red Relief Image Map, or a hypsometric tint, at the flip of a
+  switch.</p>
+
+  <p><a class="open" href="./map.html">Open the fullscreen map →</a></p>
+  <p class="views">Jump to:
+    <a href="./map.html?scale=89000&amp;lon=140.8151&amp;lat=42.8375">Mt Yōtei 1:89,000</a>
+    <a href="./map.html?scale=25000&amp;lon=141.3545&amp;lat=43.0618">Sapporo 1:25,000</a>
+    <a href="./map.html?scale=25000&amp;lon=142.3650&amp;lat=43.7707">Asahikawa 1:25,000</a>
+    <a href="./map.html?mode=tint&amp;scale=300000&amp;lon=141.0&amp;lat=42.9">Tint, 1:300,000</a>
+  </p>
+
+  <figure>
+    <p><a href="./map.html">Open the fullscreen map</a></p>
+    <figcaption>The fullscreen map at Mt Yōtei, 1:89,000. Roads and
+    names stay above the relief; the sea keeps its own colour.</figcaption>
+  </figure>
+
+  <h2>What is being combined</h2>
+  <p><strong>EqualTiles / HEALPix.</strong> The base map is an
+  <code>.equat</code> bundle of EqualTiles cells on the authalic
+  sphere, drawn by ecu in WebGL2 directly on the ellipsoid — no
+  Mercator, no latitude tax. The view is addressed by scale
+  denominator (1:89,000 means what it says, at any latitude), and the
+  relief order follows the scale, with an <em>order density</em>
+  parameter (−1…+1) to trade sample density against load.</p>
+  <p><strong>Red Relief.</strong> The Red Relief Image Map method —
+  slope in red saturation, ridge/valley openness in brightness — was
+  devised by Tatsuro Chiba of Asia Air Survey. This is an independent
+  implementation, metric-corrected in HEALPix face space: gradients
+  and openness rays go through the inverse Jacobian of the face, so a
+  metre is a metre in every direction. The alternative relief is a
+  hypsometric tint in the dwg7/yotei colour scheme (CC0): pale
+  lowland greens rising to warm heights and a white summit.</p>
+  <p><strong>One hatch, two reliefs.</strong> Both reliefs are
+  textures rendered once per elevation tile and drawn exactly once
+  per frame, inside the land stencil, under roads, buildings and
+  names. Toggling keeps the old relief on screen until the new one
+  is ready — no blank, no flicker.</p>
+
+  <h2>Data, read by Range</h2>
+  <p>Elevation is <code>hokkaido.equat</code> from the
+  <a href="https://dwg7.unopengis.org/yotei/">yotei</a> project:
+  9,057,215,033 bytes, EqualTiles A, orders 0–13, hpxd v2, hosted on
+  Source Cooperative. The browser never downloads it whole — it
+  Range-reads the header, the directories, and only the elevation
+  tiles on screen (plus their halo neighbours and ancestors, which
+  the parent-diff hpxd encoding needs). A first view costs a few
+  megabytes, not nine gigabytes. The vector base map is the
+  <code>osm-world-1.equat</code> bundle from dwg7/mix, in the yozora
+  schema with the nightsky style.</p>
+  <p>Coverage is the DEM's coverage: Hokkaido, face 1 of the
+  HEALPix sphere. Outside it the map still draws, without relief.
+  Known caveat: vector water that lies inside the land polygon
+  (lakes, wide rivers, harbour edges) is painted over by relief —
+  measured at 1.688% of water pixels in the slice12 sea test — and
+  low ground near 0 m takes the tint's water-band colour, as in
+  yotei itself.</p>
+
+  <h2>Status</h2>
+  <p>Local prototype (slice13), built on slice12's verified tint/RRIM
+  toggle. Not published; no repository yet. Survey Act approval
+  pending for the GSI DEM use (applied for).</p>
+
+  <footer>
+    <p><strong>Credits.</strong> Red Relief Image Map method by
+    Tatsuro Chiba, Asia Air Survey (own implementation).
+    Elevation: GSI Fundamental Geospatial Data (DEM), processed
+    (resampled and re-tiled) by the Yotei project; Survey Act use
+    approval applied for, see
+    <a href="https://github.com/dwg7/yotei">github.com/dwg7/yotei</a>
+    — approval pending. Sea: produced using Copernicus WorldDEM-30
+    © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH
+    2014–2018 provided under COPERNICUS by the European Union and
+    ESA; all rights reserved. Hypsometric tint scheme from
+    dwg7/yotei (CC0). Base map: EqualTiles: Kenji Yoshida ·
+    © OpenStreetMap contributors (ODbL), via dwg7/mix
+    (yozora schema / nightsky style, CC0). Renderer: dwg7/ecu.</p>
+  </footer>
+</main>
