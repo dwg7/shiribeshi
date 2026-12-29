@@ -26,7 +26,7 @@ export function reliefTexture(gl, grid) {
   const elevTex = upload(gl, gl.R32F, gl.RED, gl.FLOAT, size, grid.elev);
   const maskTex = upload(gl, gl.R8, gl.RED, gl.UNSIGNED_BYTE, size, grid.mask);
   const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); // H3
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -54,6 +54,8 @@ export function reliefTexture(gl, grid) {
   const after = snap();
   const stateDiffs = Object.keys(before)
     .filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.generateMipmap(gl.TEXTURE_2D); // H3: minification without aliasing flicker
   const glError = gl.getError();
   gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
   gl.viewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);

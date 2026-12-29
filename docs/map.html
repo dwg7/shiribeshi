@@ -84,8 +84,13 @@ try {
   let settles = 0;
   map.on('settle', () => { settles++; });
   map.on('draw', () => {
+    const cap = relief.capWarning;
+    const st = relief.stats(), dem = st.dem;
     const s = `1:${Math.round(map.view.scale).toLocaleString('en')} · ` +
-      `relief order ${relief.zoom.order ?? '…'} · ${relief.mode}` +
+      `relief order ${cap?.effectiveOrder ?? relief.zoom.order ?? '…'} · ${relief.mode} · ` +
+      `${st.scheduler.shown} tiles` +
+      (dem ? ` · DEM ${dem.requests} req · ${Math.round(dem.bytes/1000).toLocaleString('en')} kB` : '') +
+      (cap?.capped ? ` · density capped by texture cache (wanted order ${cap.requestedOrder}, ${cap.wantedTiles} tiles)` : '') +
       (relief.pending ? ` · loading ${relief.pending}` : '');
     if (readout.textContent !== s) readout.textContent = s;
   });

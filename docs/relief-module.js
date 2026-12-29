@@ -10,22 +10,32 @@
 import { createRelief } from './relief-hatch.js';
 import { createReliefScheduler } from './relief-scheduler.js';
 import { createZoomController } from './zoom.js';
+import { radiusForScale } from './relief-grid.js';
+
+export const TEXTURE_BYTE_LIMIT = 64 * 1024 * 1024;
+// One relief texture is (512 + 2*halo)^2 RGBA bytes, halo typically
+// ~15, so ~1.18 MB; 1.3 MB is the planning estimate (slice13 measured
+// 108 fullscreen density+1 tiles at ~140 MB against the 64 MB cap).
+export const EST_TEXTURE_BYTES = 1_300_000;
 
 export function createReliefModule({ gl, driver, density = 0, opacity = 1, mode = 'rrim',
-    budgetMs = 8, gridByteLimit, textureByteLimit, tilesForView, attribution } = {}) {
+    budgetMs = 8, gridByteLimit, textureByteLimit = TEXTURE_BYTE_LIMIT,
+    tilesForView, attribution } = {}) {
   const scheduler = createReliefScheduler({ gl, driver, budgetMs, mode,
     ...(attribution ? { attribution } : {}),
     ...(gridByteLimit ? { gridByteLimit } : {}),
-    ...(textureByteLimit ? { textureByteLimit } : {}) });
+    textureByteLimit });
   const hatch = createRelief([]); hatch.opacity = opacity;
   const zoom = createZoomController({ density });
   let pumping = null, frames = 0, pumps = 0, errors = [], lastViewKey = '';
+  let capWarning = null, skippedNonFace1 = 0;
   const frameLog = [];
+  const maxTiles = Math.max(1, Math.floor(textureByteLimit / EST_TEXTURE_BYTES));
 
   function tilesFromCells(cells, scale, order) {
     const out = new Map();
     for (const c of cells) {
-      if (c.face !== 1) throw new Error('relief: not supported yet: another face (v1 face 1 only)');
+      if (c.face !== 1) { skippedNonFace1++; continue; } // M4: skip tile, keep rest
       if (order <= c.order) {
         const k = 2 ** (c.order - order);
         const ix = Math.floor(c.ix / k), iy = Math.floor(c.iy / k);
@@ -50,19 +60,45 @@ export function createReliefModule({ gl, driver, density = 0, opacity = 1, mode 
     const sel = zoom.update(scale);
     let tiles;
     try {
-      tiles = tilesForView ? tilesForView({ scale, cells, on, order: sel.order, sel })
-                           : tilesFromCells(on?.length ? on : cells, scale, sel.order);
-      const key = tiles.map(t => `${t.order}/${t.ix}/${t.iy}`).join(',') + '@' + scale;
+      if (tilesForView) {
+        tiles = tilesForView({ scale, cells, on, order: sel.order, sel });
+        capWarning = tiles.length > maxTiles
+          ? { requestedOrder: sel.order, effectiveOrder: sel.order,
+              tiles: tiles.length, maxTiles,
+              estimatedBytes: tiles.length * EST_TEXTURE_BYTES,
+              textureByteLimit, capped: false }
+          : null;
+      } else {
+        // Density cap: if the wanted set would exceed the texture byte
+        // cap (fullscreen density +1), step the relief order down until
+        // it fits. Coarser tiles cover the same area, so coverage is
+        // kept and the scheduler cache stays within its byte cap.
+        let order = sel.order;
+        tiles = tilesFromCells(on?.length ? on : cells, scale, order);
+        const wantedTiles = tiles.length;
+        while (tiles.length > maxTiles && order > 5) {
+          order--;
+          tiles = tilesFromCells(on?.length ? on : cells, scale, order);
+        }
+        capWarning = wantedTiles > maxTiles
+          ? { requestedOrder: sel.order, effectiveOrder: order,
+              tiles: tiles.length, wantedTiles, maxTiles,
+              estimatedBytes: tiles.length * EST_TEXTURE_BYTES,
+              wantedEstimatedBytes: wantedTiles * EST_TEXTURE_BYTES,
+              textureByteLimit, capped: order !== sel.order }
+          : null;
+      }
+      const key = tiles.map(t => `${t.order}/${t.ix}/${t.iy}/b${radiusForScale(scale, t.order).bucket}`).sort().join(',') + '@' + scheduler.mode; // H2: no raw scale
       if (key !== lastViewKey) { lastViewKey = key; scheduler.request(tiles); }
-    } catch (e) { errors.push(String(e.message || e)); }
-    hatch.setTiles(scheduler.currentTiles().filter(t => t.texture));
+    } catch (e) { if (errors.length < 20) errors.push(String(e.message || e)); }
     const cur = scheduler.currentTiles();
+    hatch.setTiles(cur.filter(t => t.texture));
     frameLog.push({ frame: frames, scale: Math.round(scale), order: sel.order,
       pending: scheduler.pending, shown: cur.filter(t => t.texture).length,
       blank: cur.filter(t => !t.texture).length, stale: cur.filter(t => t.stale).length });
     if (scheduler.pending && !pumping) {
       pumping = scheduler.pump().then(() => { pumps++; pumping = null; })
-        .catch(e => { errors.push(String(e.message || e)); pumping = null; });
+        .catch(e => { if (errors.length < 20) errors.push(String(e.message || e)); pumping = null; });
     }
     return { pending: scheduler.pending + (pumping ? 1 : 0), order: sel.order, sel };
   }
@@ -79,8 +115,11 @@ export function createReliefModule({ gl, driver, density = 0, opacity = 1, mode 
     setDensity(d) { zoom.setDensity(d); lastViewKey = ''; },
     attribution: scheduler.attribution,
     get pending() { return scheduler.pending + (pumping ? 1 : 0); },
+    get capWarning() { return capWarning; },
     stats() { return { frames, pumps, density: zoom.density, mode: scheduler.mode, errors,
+      capWarning, maxTiles, textureByteLimit, skippedNonFace1,
       zoomTransitions: zoom.transitions, scheduler: scheduler.stats(),
+      dem: driver.stats ? driver.stats() : null, hatch: hatch.stats ? hatch.stats() : null,
       attribution: scheduler.attribution }; },
   };
 }

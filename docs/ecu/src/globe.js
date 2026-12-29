@@ -210,6 +210,12 @@ export class Globe {
 				for (const [, on] of groups) areas(on, "land", plain, true, true);
 				this.relief(gl, cam, scale, dpr);
 				gl.disable(gl.STENCIL_TEST); gl.clear(gl.STENCIL_BUFFER_BIT);
+				// shiribeshi v1: repaint vector water over relief, so inland
+				// water (lakes/rivers inside the land polygon) is not painted
+				// over by relief. Sea is the same colour, so this is a no-op
+				// there except at antialiased edges. Lines/names still follow.
+				const water = style.stack.find(({ key }) => key === "water");
+				if (water) for (const [, on] of groups) areas(on, "water", rgba(water.color));
 			}
 			for (const [i, on] of groups) {
 				if (pass === 0 && i) areas(on, "ground", plain);

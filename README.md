@@ -38,3 +38,18 @@ Provenance: hpxd decoding is a port of the CC0 decoder vendored in
 dwg7/yotei (`vendor/plugin/dem.ts`, CC0-1.0). ecu/yotei are CC0
 (EqualTiles viewer-derived parts keep their MIT header). No GPL
 code is copied.
+
+## Known difficulties
+
+- Inland water: vector water is repainted over relief (v1 mitigation);
+  sea-view water-colour change measured 0% headless (was 1.688% at
+  512 px before). Lakes follow the vector water polygons.
+- Order density +1 fullscreen can want more relief textures than the
+  64 MiB texture cache holds (Sapporo 1:22,000: 108 tiles, ~140 MB).
+  The relief order is then capped down (effective order shown in the
+  readout, `capWarning` in stats); density 0 is the default.
+- Flicker fixes (2026-12-30 review): stale tiles are an underlay
+  drawn before wanted tiles, stale queued jobs are dropped on
+  request, relief textures use mipmaps, VAOs are cached per tile.
+- Face 1 only in v1; other faces and missing DEM tiles are skipped
+  per tile, not fatal. Real-GPU frame time is unverified headless.

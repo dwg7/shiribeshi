@@ -43,7 +43,8 @@ export class ByteLRU {
     this.map.clear(); this.bytes = 0;
   }
   stats() { return { entries: this.map.size, bytes: this.bytes, peakBytes: this.peakBytes,
-    limitBytes: this.limit, hits: this.hits, misses: this.misses, evictions: this.evictions }; }
+    limitBytes: this.limit, overLimit: this.bytes > this.limit,
+    hits: this.hits, misses: this.misses, evictions: this.evictions }; }
 }
 
 export const reliefKey = (t, bucket, neighbourMask = '*') =>
@@ -80,11 +81,11 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
   let requests = 0, rendered = 0, renderedOrders = {}, requestedOrders = {}, staleServed = 0, contextLosses = 0, rebuilds = 0;
   const renderedByMode = { rrim: 0, tint: 0 }; let lastTint = null, tintCalls = 0;
   let lastGlError = 0, stateDiffs = [];
+  const missing = new Set(); let missingTiles = 0, droppedStaleJobs = 0, tileErrors = [];
 
   function request(tiles) { wanted.clear(); // new view replaces wanted set; shown old tiles stay while pending (pan/zoom no blank)
     for (const t of tiles) {
-      if ((t.face ?? 1) !== 1)
-        throw new Error('relief: not supported yet: another face (v1 face 1 only)');
+      if ((t.face ?? 1) !== 1) continue; // M4: skip that tile only (v1 face 1)
       const bucket = radiusForScale(t.scaleDenominator, t.order).bucket;
       const req = { ...t, face: 1, bucket, mode };
       wanted.set(tileId(req), req); requests++; requestedOrders[req.order]=(requestedOrders[req.order]||0)+1;
@@ -92,9 +93,21 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
       const ready = [...textures.map.entries()]
         .find(([k]) => k.startsWith(keyPrefix));
       if (ready) { textures.get(ready[0]); shown.set(tileId(req), ready[1].value); continue; }
+      if (missing.has(tileId(req))) continue; // M5: known missing, do not requeue
       const qk = `${mode}/` + reliefKey(req, bucket);
       if (!queued.has(qk)) { queued.add(qk); queue.push(req); }
     }
+    // H2: drop queued jobs no longer wanted (old bucket/order/mode),
+    // so current high-order tiles are not stuck behind stale work.
+    for (let i = queue.length - 1; i >= 0; i--) {
+      const q = queue[i], w = wanted.get(tileId(q));
+      if (!w || w.bucket !== q.bucket || w.mode !== q.mode) {
+        queued.delete(`${q.mode}/` + reliefKey(q, q.bucket));
+        queue.splice(i, 1); droppedStaleJobs++;
+      }
+    }
+    if (!queue.length) for (const id of [...shown.keys()])
+      if (!wanted.has(id)) shown.delete(id); // gauge/readout tile count = wanted
   }
   // Process queue within frame budget; always at least one tile so
   // progress is guaranteed. Returns tiles rendered this pump.
@@ -103,6 +116,7 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     while (queue.length) {
       if (done && now() - start > budgetMs) break;
       const req = queue.shift(); queued.delete(`${req.mode}/` + reliefKey(req, req.bucket));
+      try {
       const gk = reliefKey(req, req.bucket);
       let grid = grids.get(gk);
       if (!grid) {
@@ -127,6 +141,10 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
       const w = wanted.get(tileId(req));
       if (w?.bucket === req.bucket && w?.mode === req.mode)
         shown.set(tileId(req), entry);
+      } catch (e) { // M5: missing centre tile etc. -- settle as missing, keep going
+        missing.add(tileId(req)); missingTiles++;
+        if (tileErrors.length < 20) tileErrors.push(String(e.message || e));
+      }
       done++;
     }
     if (!queue.length) for (const id of [...shown.keys()])
@@ -140,25 +158,28 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     return pumps;
   }
   function currentTiles() {
-    const out = [];
+    // H1: stale (old) tiles are an underlay, drawn FIRST (coarse to
+    // fine); wanted tiles paint over them. Previously stale came last
+    // and overpainted fresh fine tiles, then vanished in one jump.
+    const wantedOut = [], staleOut = [];
     for (const [id, req] of wanted) {
       const e = shown.get(id);
-      if (!e) { out.push({ ...req, texture: null, stale: false }); continue; }
+      if (!e) { wantedOut.push({ ...req, texture: null, stale: false }); continue; }
       const stale = e.bucket !== req.bucket || e.mode !== req.mode;
       if (stale) staleServed++;
-      out.push({ ...e, stale });
+      (stale ? staleOut : wantedOut).push({ ...e, stale });
     }
     if (queue.length) for (const [id, e] of shown) {
       if (wanted.has(id)) continue;
-      // slice11: stale tile only where no wanted textured tile covers it;
-      // overlapping old+new double-blend was a flicker source.
       const rect = t => { const n=2**t.order; return [t.ix/n,t.iy/n,(t.ix+1)/n,(t.iy+1)/n]; };
       const r = rect(e);
-      const covered = out.some(t => { if (!t.texture) return false; const q=rect(t);
+      const covered = wantedOut.some(t => { if (!t.texture) return false; const q=rect(t);
         return q[0]<=r[0]&&q[1]<=r[1]&&q[2]>=r[2]&&q[3]>=r[3]; });
-      if (!covered) { staleServed++; out.push({ ...e, stale: true }); }
+      if (!covered) { staleServed++; staleOut.push({ ...e, stale: true }); }
     }
-    return out;
+    staleOut.sort((a, b) => a.order - b.order);
+    wantedOut.sort((a, b) => a.order - b.order);
+    return [...staleOut, ...wantedOut];
   }
   function onContextLost() {
     contextLosses++;
@@ -189,7 +210,8 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     stats() { return { mode, requests, rendered, renderedByMode, tintCalls, lastTint,
       requestedOrders, renderedOrders, staleServed, contextLosses, rebuilds,
       pending: queue.length, shown: shown.size, wanted: wanted.size,
-      deferredTextures: deferredDelete.length,
+      deferredTextures: deferredDelete.length, missingTiles, droppedStaleJobs, tileErrors,
+      deferredTextureBytes: deferredDelete.reduce((s, v) => s + (v.size ?? 0) ** 2 * 4, 0),
       glError: lastGlError, stateDiffs,
       gridCache: grids.stats(), textureCache: textures.stats(), attribution }; } };
 }

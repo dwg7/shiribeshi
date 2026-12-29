@@ -66,8 +66,14 @@ export class Ecu {
 	get stats() {
 		const files = this.files.map(({ name, requests, bytes }, i) => ({ name, cells: this.#visible.filter((c) => this.#cells.get(c.key)?.tiles[i]).length, requests, bytes }));
 		const sum = (k) => files.reduce((a, f) => a + f[k], 0);
-		return { cells: this.#visible.length, requests: sum("requests"), bytes: sum("bytes"), settledMs: this.#settled, files,
-			...(this.relief ? { relief: this.relief.stats() } : {}) }; // slice10 local
+		const relief = this.relief ? this.relief.stats() : null;
+		const dem = relief?.dem ?? null; // shiribeshi: one counting for gauge/readout
+		return { cells: this.#visible.length,
+			requests: sum("requests") + (dem?.requests ?? 0),
+			bytes: sum("bytes") + (dem?.bytes ?? 0),
+			vectorRequests: sum("requests"), vectorBytes: sum("bytes"),
+			settledMs: this.#settled, files,
+			...(relief ? { relief, dem } : {}) };
 	}
 	go({ scale = this.at?.scale, center = [this.at.lon, this.at.lat] }) {
 		const [lon, lat] = center.map(Number);
@@ -136,7 +142,7 @@ export class Ecu {
 			this.#settled = Math.round(performance.now() - this.#start);
 			this.#emit("settle", this.stats);
 		}
-		this.#gauge(cells.filter((c) => !this.#cells.get(c.key)?.done).length);
+		this.#gauge(cells.filter((c) => !this.#cells.get(c.key)?.done).length + (this.relief?.pending ?? 0)); // dial counts relief too
 		this.#emit("draw");   // last: the page may call go() here
 	}
 
@@ -219,9 +225,15 @@ export class Ecu {
 		this.dial(waiting, this.#failed);
 		this.button.textContent = "1:" + Math.round(this.at.scale).toLocaleString("en");
 		if (this.gauge.hidden) return;
-		const { settledMs, files, relief, ...sum } = this.stats; // slice10 local
-		const row = (s) => `${s.cells} cells · ${s.requests} requests · ${Math.round(s.bytes / 1000).toLocaleString("en")} kB`;
-		this.gauge.textContent = [`${row(sum)} · ${settledMs ?? "…"} ms`, ...(relief ? [`relief ${relief.scheduler.shown} tiles · ${relief.scheduler.rendered} rendered · ${relief.scheduler.pending} pending`] : []), ...(files.length > 1 ? files.map((f) => `${f.name} · ${row(f)}`).reverse() : [])].join("\n"); // slice10 local
+		const s = this.stats, { settledMs, files, relief, dem } = s;
+		const kb = (b) => `${Math.round(b / 1000).toLocaleString("en")} kB`;
+		const row = (x) => `${x.cells} cells · ${x.requests} requests · ${kb(x.bytes)}`;
+		this.gauge.textContent = [
+			`total ${s.requests} requests · ${kb(s.bytes)} · ${settledMs ?? "…"} ms`,
+			`vector ${row({ cells: s.cells, requests: s.vectorRequests, bytes: s.vectorBytes })}`,
+			...(relief ? [`relief ${relief.scheduler.shown} tiles shown · ${relief.scheduler.rendered} rendered · ${relief.scheduler.pending} pending` +
+				(dem ? ` · DEM ${dem.requests} requests · ${kb(dem.bytes)}` : "")] : []),
+			...(files.length > 1 ? files.map((f) => `${f.name} · ${row(f)}`).reverse() : [])].join("\n");
 	}
 
 	/** Move the ground under px (x0, y0) to px (x1, y1), and multiply the scale by f */
