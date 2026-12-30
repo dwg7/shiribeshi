@@ -139,6 +139,9 @@ export class EquatDem {
       minOrder: this.minOrder, maxOrder: this.maxOrder,
       dataBytes: this.dataLen,
       meta: { kind: this.meta.kind, format: this.meta.format,
+        encoding: this.meta.encoding ?? null,
+        rootOrder: this.meta.rootOrder ?? null,
+        orderStep: this.meta.orderStep ?? null,
         lat: this.meta.lat ?? null, ellipsoid: this.meta.ellipsoid ?? null,
         width: this.meta.width ?? null, face: this.meta.face ?? null,
         attribution: this.meta.attribution ?? this.meta.source ?? null } };
@@ -149,9 +152,14 @@ export class EquatDem {
  *  backed by Range reads of the DEM bundle instead of fixture files. */
 export async function createEquatDemDriver(url = HOKKAIDO_DEM_URL) {
   const dem = await EquatDem.open(url);
+  // hpxd v3/v4 catalogues may hold only every orderStep-th order above
+  // rootOrder (HPXD.md section 4); v1/v2 bundles like hokkaido.equat
+  // have neither field and keep rootOrder = minOrder, orderStep = 1.
   const dec = createDecoder({
     read: (face, order, ix, iy) => dem.tileBytesRaw(face, order, ix, iy),
-    rootOrder: dem.minOrder });
+    minOrder: dem.minOrder,
+    rootOrder: dem.meta.rootOrder ?? dem.minOrder,
+    orderStep: dem.meta.orderStep ?? 1 });
   return {
     dem,
     stats: () => dem.stats(),

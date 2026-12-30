@@ -35,9 +35,13 @@ Survey Act (測量法) use approval has been applied for and is
 pending. Files may change or be withdrawn.
 
 Provenance: hpxd decoding is a port of the CC0 decoder vendored in
-dwg7/yotei (`vendor/plugin/dem.ts`, CC0-1.0). ecu/yotei are CC0
+dwg7/yotei (`vendor/plugin/dem.ts`, CC0-1.0); v3/v4 support
+(ancestor prediction, range-coded residuals) is written from the
+equaltiles `HPXD.md` specification (CC BY 4.0). ecu/yotei are CC0
 (EqualTiles viewer-derived parts keep their MIT header). No GPL
-code is copied.
+code is copied. The driver lives here provisionally; it belongs in
+ecu as a module once the ecu hatch lands (shiribeshi is data and
+site, one with Yotei).
 
 ## Known difficulties
 
@@ -95,3 +99,11 @@ code is copied.
   (SwiftShader; not a real-GPU timing).
 - Face 1 only in v1; other faces and missing DEM tiles are skipped
   per tile, not fatal. Real-GPU frame time is unverified headless.
+- hpxd v1-v4 tiles decode (2026-12-31: real equaltiles-dem v4 and
+  moon-dem v3 ancestor chains, synthetic round-trips bit-exact,
+  v1/v2 fixtures bit-exact). `equat-dem.js` passes catalogue
+  `rootOrder`/`orderStep` to the decoder, so a v3/v4 `.equat`
+  bundle should read; no such bundle exists yet to test against.
+  Per-face PMTiles bundles (equaltiles-dem itself) are not read:
+  that container needs separate work. Masked real v3/v4 tiles and
+  browser real-device decode are unverified.
