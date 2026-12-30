@@ -137,6 +137,14 @@ export function haloWidth(radiusM, J) {
 // column with ix. neighbours keyed "dx,dy" with dy in +iy direction.
 // Output row 0 is the smallest iy (iy - halo side). Returns
 // {data: Float32Array (NaN where missing), missing: Uint8Array, size, halo}
+// Band-only scan (2026-12-30 perf): each of the 9 sources is read
+// only where it intersects the window -- the centre tile whole, each
+// neighbour only its halo band (h rows/columns, h x h corners) --
+// instead of walking all 9 x 512^2 samples and discarding the rest.
+// Output is identical to the full scan (verified diff 0 incl.
+// NaN/missing at h=1/15/30/64, masked and unmasked); neighbour
+// validation still runs for every present neighbour, even at h=0
+// where no neighbour sample lands in the window.
 export function assembleHalo(tile, neighbours, h) {
   if (!Number.isInteger(h) || h < 0 || h > TILE)
     throw new Error(`halo ${h} out of range (0..${TILE}; wider needs more than adjacent neighbours)`);
@@ -153,17 +161,33 @@ export function assembleHalo(tile, neighbours, h) {
       throw new Error(`neighbour ${dx},${dy} has wrong ix,iy ${src.ix},${src.iy}`);
     if (!src.data || src.data.length !== TILE * TILE)
       throw new Error(`neighbour ${dx},${dy} data length mismatch`);
-    for (let y = 0; y < TILE; y++) {
-      const oy = y + dy * TILE + h;
-      if (oy < 0 || oy >= size) continue;
-      for (let x = 0; x < TILE; x++) {
-        const ox = x + dx * TILE + h;
-        if (ox < 0 || ox >= size) continue;
-        const v = src.data[y * TILE + x];
-        if (Number.isFinite(v) && !(src.valid && !src.valid[y * TILE + x])) {
-          data[oy * size + ox] = v;
-          missing[oy * size + ox] = 0;
-        } // NaN/Infinity heights stay missing, never reach the shader
+    // Source range landing in the window: ox = x + dx*TILE + h must
+    // satisfy 0 <= ox < size, likewise oy. For the centre this is the
+    // whole tile; for a neighbour it is the h-wide band facing centre.
+    const x0 = Math.max(0, -dx * TILE - h), x1 = Math.min(TILE, size - dx * TILE - h);
+    const y0 = Math.max(0, -dy * TILE - h), y1 = Math.min(TILE, size - dy * TILE - h);
+    const sd = src.data, sv = src.valid;
+    // Finite test written as a range check: NaN fails both sides,
+    // +/-Infinity fail one. Measured >2x faster than Number.isFinite
+    // per sample in Node (2026-12-30); semantics identical.
+    for (let y = y0; y < y1; y++) {
+      const sRow = y * TILE, oRow = (y + dy * TILE + h) * size + dx * TILE + h;
+      if (sv) {
+        for (let x = x0; x < x1; x++) {
+          const v = sd[sRow + x];
+          if (v > -Infinity && v < Infinity && sv[sRow + x]) {
+            data[oRow + x] = v;
+            missing[oRow + x] = 0;
+          } // NaN/Infinity/invalid heights stay missing, never reach the shader
+        }
+      } else {
+        for (let x = x0; x < x1; x++) {
+          const v = sd[sRow + x];
+          if (v > -Infinity && v < Infinity) {
+            data[oRow + x] = v;
+            missing[oRow + x] = 0;
+          }
+        }
       }
     }
   }

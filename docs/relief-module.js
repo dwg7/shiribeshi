@@ -17,6 +17,11 @@ export const TEXTURE_BYTE_LIMIT = 64 * 1024 * 1024;
 // ~15, so ~1.18 MB; 1.3 MB is the planning estimate (slice13 measured
 // 108 fullscreen density+1 tiles at ~140 MB against the 64 MB cap).
 export const EST_TEXTURE_BYTES = 1_300_000;
+// Grid cache cap defaults in the scheduler to 5/4 of the texture cap
+// (80 MiB here): a grid is elev+mask at 5 B/px over the same window
+// a texture holds at 4 B/px, so this keeps one grid per cached
+// texture for mode-toggle/context-loss reuse. Total relief cache
+// bound is therefore 144 MiB by default (gridByteLimit overrides).
 
 export function createReliefModule({ gl, driver, density = 0, opacity = 1, mode = 'rrim',
     budgetMs = 8, gridByteLimit, textureByteLimit = TEXTURE_BYTE_LIMIT,

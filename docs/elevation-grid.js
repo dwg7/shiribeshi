@@ -11,8 +11,14 @@ import { radiusForScale, haloWidth, assembleHalo, diagonalJacobians, sampleMetre
 export async function elevationGrid(driver, {face=1, order, ix, iy, scaleDenominator,
                                              radiusSamplesOverride=null}) {
   if (face !== 1) throw new Error('elevation: not supported yet: another face (v1 face 1 only)');
-  const tile = await driver.tile(face, order, ix, iy, scaleDenominator);
-  const neighbours = await tileNeighbours(driver, face, order, ix, iy, scaleDenominator);
+  // Centre and neighbours fetch/decode in parallel (2026-12-30 perf):
+  // they are independent reads; the decoder dedupes shared ancestors.
+  // tileNeighbours never rejects (missing neighbours are omitted), so
+  // a missing centre tile still throws exactly as before.
+  const [tile, neighbours] = await Promise.all([
+    driver.tile(face, order, ix, iy, scaleDenominator),
+    tileNeighbours(driver, face, order, ix, iy, scaleDenominator)]);
+
   const sel = radiusForScale(scaleDenominator, order);
   const radiusSamples = radiusSamplesOverride ?? sel.radiusSamples;
   const radiusM = radiusSamples * sampleMetres(order);
@@ -20,13 +26,24 @@ export async function elevationGrid(driver, {face=1, order, ix, iy, scaleDenomin
   const jacobians = dual ? [dual.equatorial, dual.polar] : [tile.jacobian];
   const halo = Math.max(...jacobians.map(J => haloWidth(radiusM, J)));
   const win = assembleHalo({face, ix, iy, data: tile.heights, valid: tile.valid}, neighbours, halo);
-  const elev = new Float32Array(win.data);
-  for (let i = 0; i < elev.length; i++) if (!Number.isFinite(elev[i])) elev[i] = 0;
-  const mask = new Uint8Array(win.size * win.size);
-  for (let i = 0; i < mask.length; i++) mask[i] = win.missing[i] ? 0 : 255;
+  // One fused pass (2026-12-30 perf): elev copy with non-finite -> 0,
+  // mask from missing, and the centre missing count, instead of three
+  // full-window scans. Output identical (verified diff 0).
+  const size = win.size, wd = win.data, wm = win.missing;
+  const elev = new Float32Array(size * size);
+  const mask = new Uint8Array(size * size);
   let missingCentrePx = 0;
-  for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++)
-    if (win.missing[(y+halo)*win.size + x+halo]) missingCentrePx++;
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    const centreRow = y >= halo && y < halo + 512;
+    for (let x = 0; x < size; x++) {
+      const i = row + x, v = wd[i];
+      elev[i] = (v > -Infinity && v < Infinity) ? v : 0; // finite, as in assembleHalo
+      if (wm[i]) {
+        if (centreRow && x >= halo && x < halo + 512) missingCentrePx++;
+      } else mask[i] = 255;
+    }
+  }
   return { face, order, ix, iy, width: 512, size: win.size, halo,
     elev, mask, missingCentrePx,
     neighboursUsed: Object.keys(neighbours).length,

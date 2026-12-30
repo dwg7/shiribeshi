@@ -66,7 +66,32 @@ code is copied.
   odometer matched proxy measurement to the byte. Kushiro plain
   texture is dominated by the 0.25 m height quantum (slope exactly
   0° at 65.1% of pixels); tint and RRIM disagree maximally there.
-  Grid cache never hit in a long session (0 hits / 194 misses) --
-  its cap ratio is too small for reuse.
+- CPU perf (2026-12-30, WebGPU review section 4 items 1-4; WebGPU
+  itself deferred until real-GPU numbers and an ecu-side agreement
+  exist). `assembleHalo` reads only the centre tile plus each
+  neighbour's halo band instead of all 9 tiles, and `elevationGrid`
+  builds elev/mask/missing-count in one fused pass: output verified
+  identical (diff 0 incl. NaN/missing, halo 1/15/30/64, masked and
+  unmasked). Node on the dev VM, synthetic tiles, median ms/tile:
+  assembleHalo halo 15 unmasked 2.75 -> 1.17, masked 10.89 -> 1.39;
+  elevationGrid (halo 14, in-memory driver) 12.15 -> 2.61. Grid
+  fetch/decode now runs ahead of the serial bake with a bounded
+  lookahead (4 tiles in flight, queue order = priority: visible
+  leading-edge first, prefetch last; stale jobs still drop, and a
+  grid fetched for a dropped job is discarded, not cached). With a
+  50 ms/tile fake fetch delay, 12 tiles took 2242 -> 987 ms wall
+  (bake unchanged, still one tile at a time in the frame budget).
+  The grid cache cap now derives from the texture cap at 5/4
+  (80 MiB grid + 64 MiB texture = 144 MiB total bound, was
+  32 + 64 = 96 MiB): a grid is elev+mask at 5 B/px over the same
+  window a texture holds at 4 B/px, so one grid per cached texture
+  survives for mode-toggle/context-loss reuse; when the last
+  texture baked from a grid is evicted, the grid is demoted to the
+  eviction front (linked eviction). This fixes the long-session
+  0 hits / 194 misses: a 40-tile view now rebuilds with 40/40 grid
+  hits and no refetch (was 0/40, full refetch), and a headless
+  RRIM -> tint -> RRIM toggle reuses 12/12 grids, then 12/12
+  textures, glError 0, stateDiffs [], coverage 12/12 each mode
+  (SwiftShader; not a real-GPU timing).
 - Face 1 only in v1; other faces and missing DEM tiles are skipped
   per tile, not fatal. Real-GPU frame time is unverified headless.

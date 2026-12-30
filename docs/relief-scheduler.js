@@ -8,6 +8,13 @@
 // never per frame. Cache key: order,face,ix,iy,bucket,neighbourMask.
 // Old bucket texture stays on screen until the new bucket is ready.
 // Provenance: hpxd CC0 (yotei vendor/plugin/dem.ts); no GPL code copied.
+//
+// Perf (2026-12-30, WebGPU review section 4 items 3-4): grid fetch /
+// decode runs ahead of the serial bake (bounded lookahead, queue
+// order = priority), and the grid cache is sized/linked to the
+// texture cache so a mode toggle or context-loss rebuild can reuse
+// grids instead of refetching (was 0 hits / 194 misses in a long
+// session at grid 32 MiB vs texture 64 MiB).
 import { elevationGrid } from './elevation-grid.js';
 import { reliefTexture } from './relief-texture.js';
 import { tintTexture } from './tint-texture.js';
@@ -25,6 +32,19 @@ export class ByteLRU {
     this.hits++; this.map.delete(key); this.map.set(key, e); return e.value;
   }
   peek(key) { return this.map.get(key)?.value ?? null; }
+  // Move an entry to the eviction front (least recently used) without
+  // counting a hit/miss. Used for linked eviction between caches.
+  demote(key) {
+    const e = this.map.get(key);
+    if (!e) return;
+    // Map order is insertion order (LRU first); rebuild with the
+    // demoted entry first. Caches hold tens of entries, so this is
+    // negligible next to a tile bake.
+    const rest = [...this.map.entries()].filter(([k]) => k !== key);
+    this.map.clear();
+    this.map.set(key, e);
+    for (const [k, v] of rest) this.map.set(k, v);
+  }
   set(key, value, bytes) {
     const old = this.map.get(key);
     if (old) { this.bytes -= old.bytes; this.map.delete(key); }
@@ -51,19 +71,50 @@ export const reliefKey = (t, bucket, neighbourMask = '*') =>
   `${t.order}/${t.face ?? 1}/${t.ix}/${t.iy}/b${bucket}/n${neighbourMask}`;
 const tileId = t => `${t.order}/${t.face ?? 1}/${t.ix}/${t.iy}`;
 
+// Grid fetch/decode lookahead: at most this many tiles' Range reads +
+// hpxd decode in flight ahead of the serial bake. Each grid job reads
+// centre + 8 neighbours (decoder/Range caches dedupe shared
+// ancestors and overlapping neighbours), so 4 jobs already overlap
+// network latency without flooding the bundle host.
+export const GRID_FETCH_CONCURRENCY = 4;
+// A grid entry is elev (4 B/px) + mask (1 B/px) over the same
+// (512+2*halo)^2 window a texture holds at 4 B/px, so grids for
+// every cached texture need 5/4 the texture bytes.
+export const GRID_TO_TEXTURE_BYTE_RATIO = 5 / 4;
+
 export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
-    gridByteLimit = 32 * 1024 * 1024, textureByteLimit = 64 * 1024 * 1024,
+    // Default grid cap derives from the texture cap (64 MiB texture
+    // -> 80 MiB grid, ~57 grids for ~57 textures at halo ~15) so the
+    // pair stays matched if the texture cap is retuned. Total cache
+    // bound is grid + texture (144 MiB by default; was 96 MiB with a
+    // 32 MiB grid cap that held ~24 grids and never hit). Pass an
+    // explicit gridByteLimit to lower the total.
+    gridByteLimit = null, textureByteLimit = 64 * 1024 * 1024,
     attribution = 'Elevation: GSI / Copernicus DEM via dwg7/yotei (hpxd); ' +
       'Red Relief Image Map method by Tatsuro Chiba, Asia Air Survey (own implementation); ' +
       'hypsometric tint scheme from dwg7/yotei (CC0); Survey Act approval pending' } = {}) {
   if (!['rrim', 'tint'].includes(mode)) throw new Error(`relief: mode ${mode} unknown`);
-  const grids = new ByteLRU(gridByteLimit);
+  if (!(textureByteLimit > 0) || !Number.isFinite(textureByteLimit))
+    throw new Error(`relief: textureByteLimit ${textureByteLimit} invalid`);
+  const gridLimit = gridByteLimit ?? Math.ceil(textureByteLimit * GRID_TO_TEXTURE_BYTE_RATIO);
+  if (!(gridLimit > 0) || !Number.isFinite(gridLimit))
+    throw new Error(`relief: gridByteLimit ${gridByteLimit} invalid`);
+  const grids = new ByteLRU(gridLimit);
   // Slice13 fix (found fullscreen): evicting a texture that is still
   // shown deleted a GL object the hatch then bound every frame
   // (INVALID_OPERATION bindTexture). Defer deletion until the entry
   // leaves `shown`; flushDeferred runs at the end of pump().
   const deferredDelete = [];
   const textures = new ByteLRU(textureByteLimit, (k, v) => {
+    // Linked eviction: a grid earns its keep while a texture baked
+    // from it (either mode, same tile+bucket) is cached -- that is
+    // the mode-toggle / rebuild reuse path. Once the last such
+    // texture is evicted, demote the grid to the eviction front so
+    // grids with live textures survive longest.
+    const tileBucket = k.split('/').slice(1, 6).join('/');
+    const stillCached = [...textures.map.keys()]
+      .some(tk => tk.split('/').slice(1, 6).join('/') === tileBucket);
+    if (!stillCached) grids.demote(`${tileBucket}/n*`);
     if (!v.texture) return;
     if ([...shown.values()].includes(v)) deferredDelete.push(v);
     else gl.deleteTexture(v.texture);
@@ -84,6 +135,63 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
   const missing = new Set(); let missingTiles = 0, droppedStaleJobs = 0, tileErrors = [];
   const attempts = new Map(); let retriedJobs = 0, prefetchedJobs = 0;
   const prefetchWanted = new Map(); // tileId -> req, low priority, cache-only
+  // In-flight grid fetch/decode, keyed by grid key (mode-independent,
+  // so a mode toggle reuses fetches already running). Jobs stay in
+  // `queue` while fetching: pending, stale-drop and leading-edge
+  // order are unchanged, and the bake in pump() remains serial.
+  const inflightGrids = new Map(); // gridKey -> Promise<grid>
+  let gridFetchStarts = 0, gridResultsDropped = 0;
+
+  function gridStillWanted(req) {
+    const w = wanted.get(tileId(req)) ?? prefetchWanted.get(tileId(req));
+    return !!w && w.bucket === req.bucket;
+  }
+  // Start (or join) the fetch/decode for one queued job. A cache hit
+  // resolves immediately. A fetched grid is cached only if the tile
+  // is still wanted at the same bucket when it lands; a result for a
+  // job dropped as stale meanwhile is discarded, not cached, so it
+  // cannot evict grids the current view needs. Fetch errors surface
+  // to pump() when the job reaches the head (existing retry logic);
+  // the side branch below keeps a dropped job's error from becoming
+  // an unhandled rejection.
+  function startGrid(req) {
+    const gk = reliefKey(req, req.bucket);
+    let p = inflightGrids.get(gk);
+    if (p) return p;
+    const cached = grids.get(gk);
+    if (cached) {
+      p = Promise.resolve(cached);
+    } else {
+      gridFetchStarts++;
+      p = elevationGrid(driver, req).then(grid => {
+        if (gridStillWanted(req))
+          grids.set(gk, grid, grid.elev.byteLength + grid.mask.byteLength);
+        else gridResultsDropped++;
+        return grid;
+      });
+    }
+    inflightGrids.set(gk, p);
+    const done = () => { if (inflightGrids.get(gk) === p) inflightGrids.delete(gk); };
+    p.then(done, done);
+    return p;
+  }
+  // Top up the fetch window in queue order. The queue is sorted
+  // visible (leading-edge first) before prefetch, so prefetch
+  // fetches start only once every visible job ahead of them is
+  // already fetching or grid-cached: prefetch stays low priority.
+  function startLookahead() {
+    // Count every in-flight fetch, including one whose job was
+    // dropped as stale (it still holds Range/decode resources).
+    let fetching = inflightGrids.size;
+    for (const req of queue) {
+      const gk = reliefKey(req, req.bucket);
+      if (inflightGrids.has(gk)) continue;
+      if (grids.peek(gk)) continue; // bake will hit the cache; no fetch slot needed
+      if (fetching >= GRID_FETCH_CONCURRENCY) break;
+      startGrid(req);
+      fetching++;
+    }
+  }
 
   function request(tiles) { wanted.clear(); prefetchWanted.clear(); // new view replaces wanted set; shown old tiles stay while pending (pan/zoom no blank)
     for (const t of tiles) {
@@ -112,21 +220,22 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     queue.sort((a, b) => (a.prefetch ? 1 : 0) - (b.prefetch ? 1 : 0)); // stable: visible (leading-edge first) before prefetch
     if (!queue.length) for (const id of [...shown.keys()])
       if (!wanted.has(id)) shown.delete(id); // gauge/readout tile count = wanted
+    startLookahead(); // fetch/decode ahead of the bake, in queue order
   }
   // Process queue within frame budget; always at least one tile so
   // progress is guaranteed. Returns tiles rendered this pump.
+  // The bake (texture upload + redequal/tint) stays serial, one tile
+  // at a time inside the budget; only grid fetch/decode runs ahead
+  // (startLookahead), so GL state handling is unchanged.
   async function pump(now = () => performance.now()) {
     const start = now(); let done = 0;
     while (queue.length) {
       if (done && now() - start > budgetMs) break;
+      startLookahead();
       const req = queue.shift(); queued.delete(`${req.mode}/` + reliefKey(req, req.bucket));
       try {
-      const gk = reliefKey(req, req.bucket);
-      let grid = grids.get(gk);
-      if (!grid) {
-        grid = await elevationGrid(driver, req);
-        grids.set(gk, grid, grid.elev.byteLength + grid.mask.byteLength);
-      }
+      const grid = await startGrid(req);
+      startLookahead(); // issue next fetches before the serial bake
       const tk = `${req.mode}/` + reliefKey(req, req.bucket, grid.neighbourMask);
       let entry = textures.get(tk);
       if (!entry) {
@@ -157,6 +266,7 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
       }
       done++;
     }
+    startLookahead(); // fetches keep running between frames; bake waits for budget
     if (!queue.length) for (const id of [...shown.keys()])
       if (!wanted.has(id)) shown.delete(id);
     flushDeferred();
@@ -210,6 +320,8 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     if (next === mode) return false;
     mode = next;
     queue.length = 0; queued.clear(); // old-mode work superseded; shown stays as stale backdrop
+    // In-flight grid fetches are mode-independent and kept: the
+    // re-request below rejoins them by grid key instead of refetching.
     if (wanted.size) request([...wanted.values()]);
     return true;
   }
@@ -222,6 +334,9 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
       pending: queue.length, shown: shown.size, wanted: wanted.size, retriedJobs, prefetchedJobs, prefetchWanted: prefetchWanted.size,
       deferredTextures: deferredDelete.length, missingTiles, droppedStaleJobs, tileErrors,
       deferredTextureBytes: deferredDelete.reduce((s, v) => s + (v.size ?? 0) ** 2 * 4, 0),
+      inflightGrids: inflightGrids.size, gridFetchStarts, gridResultsDropped,
+      gridFetchConcurrency: GRID_FETCH_CONCURRENCY,
+      cacheByteLimitTotal: grids.limit + textures.limit,
       glError: lastGlError, stateDiffs,
       gridCache: grids.stats(), textureCache: textures.stats(), attribution }; } };
 }
