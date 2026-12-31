@@ -2,6 +2,8 @@
 
 HEALPix (EqualTiles) × Red Relief Image Map (RRIM), on an ecu base map.
 A front page and a fullscreen web map, in the shape of dorayaki.
+shiribeshi is data and site, conceptually one with Yotei; the map
+library and the relief module live in dwg7/ecu.
 
 - `docs/index.html` — front page: explanation, credits, caveats.
 - `docs/map.html` — fullscreen ecu map with hypsometric tint / RRIM
@@ -9,6 +11,13 @@ A front page and a fullscreen web map, in the shape of dorayaki.
   Range from `hokkaido.equat` (EqualTiles A, orders 0–13, hpxd v2,
   via https://dwg7.unopengis.org/yotei/); the vector base is
   `osm-world-1.equat` (dwg7/mix). Neither bundle is downloaded whole.
+- `docs/ecu/` — vendored, unmodified copy of dwg7/ecu `docs/ecu/`
+  (core, hatch, hpxd driver, relief module) at ecu main
+  `cf7cef9`; see `docs/ecu/VENDORED.md`. No local patches: site code
+  only chooses bundles, UI and defaults and hands the relief module
+  to ecu in `options.modules`. Experiments happen here; ecu changes
+  land in dwg7/ecu first and this copy is updated wholesale.
+- `docs/hash.js` — scale-denominator URL hash (`#S25000/lat/lon`).
 - `test/verify.py` — headless verification used during development.
 
 ## How it works
@@ -39,9 +48,10 @@ dwg7/yotei (`vendor/plugin/dem.ts`, CC0-1.0); v3/v4 support
 (ancestor prediction, range-coded residuals) is written from the
 equaltiles `HPXD.md` specification (CC BY 4.0). ecu/yotei are CC0
 (EqualTiles viewer-derived parts keep their MIT header). No GPL
-code is copied. The driver lives here provisionally; it belongs in
-ecu as a module once the ecu hatch lands (shiribeshi is data and
-site, one with Yotei).
+code is copied. The hatch, hpxd driver and relief module landed in
+dwg7/ecu main (`cf7cef9`, PR #25) on 2026-12-31; this site now uses
+that vendored copy instead of its own ecu copy and patches, which
+were removed in the same change.
 
 ## Known difficulties
 
@@ -101,7 +111,7 @@ site, one with Yotei).
   per tile, not fatal. Real-GPU frame time is unverified headless.
 - hpxd v1-v4 tiles decode (2026-12-31: real equaltiles-dem v4 and
   moon-dem v3 ancestor chains, synthetic round-trips bit-exact,
-  v1/v2 fixtures bit-exact). `equat-dem.js` passes catalogue
+  v1/v2 fixtures bit-exact). ecu's `dem.js` passes catalogue
   `rootOrder`/`orderStep` to the decoder, so a v3/v4 `.equat`
   bundle should read; no such bundle exists yet to test against.
   Per-face PMTiles bundles (equaltiles-dem itself) are not read:

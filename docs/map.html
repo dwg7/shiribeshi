@@ -35,10 +35,16 @@
   </div>
 </div>
 <script type="module">
-import { Ecu } from './ecu/src/ecu.js';
-import { createEquatDemDriver, HOKKAIDO_DEM_URL } from './equat-dem.js';
-import { createReliefModule } from './relief-module.js';
+// ecu core and relief module are vendored unmodified from dwg7/ecu
+// main (see ecu/VENDORED.md). This page is site code only: bundle
+// choice, UI, defaults, hash.
+import { Ecu } from './ecu/ecu.js';
+import { dem } from './ecu/dem.js';
+import { relief as reliefModule } from './ecu/relief.js';
 import { parseHash, formatHash } from './hash.js';
+
+const HOKKAIDO_DEM_URL =
+  'https://data.source.coop/smartmaps/foil4gr1/yotei/hokkaido.equat';
 
 const params = new URLSearchParams(location.search);
 const num = (k, d) => { const v = Number(params.get(k)); return Number.isFinite(v) && params.has(k) ? v : d; };
@@ -60,13 +66,13 @@ try {
     { antialias: true, alpha: false, depth: false, stencil: true });
   // Elevation: hokkaido.equat (9,057,215,033 bytes) read by HTTP Range
   // only -- header, directories and the hpxd tiles on screen.
-  const driver = await createEquatDemDriver(demUrl);
-  const relief = createReliefModule({ gl, driver, density: density0, mode: mode0,
-    attribution: driver.dem.meta.attribution +
+  const driver = await dem(demUrl);
+  const relief = reliefModule({ canvas, gl, driver, density: density0, mode: mode0,
+    attribution: driver.attribution +
       '; Red Relief Image Map method by Tatsuro Chiba, Asia Air Survey (own implementation)' +
       '; hypsometric tint scheme from dwg7/yotei (CC0); Survey Act approval pending' });
   const map = await Ecu.open(canvas, [bundle],
-    { scale: scale0, center: center0, relief });
+    { scale: scale0, center: center0, modules: [relief] });
 
   const btns = { rrim: document.getElementById('mode-rrim'),
                  tint: document.getElementById('mode-tint') };
