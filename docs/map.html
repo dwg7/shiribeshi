@@ -37,29 +37,21 @@
 <script type="module">
 // ecu core is vendored unmodified from dwg7/ecu main (see
 // ecu/VENDORED.md). This page is site code only: bundle choice, UI,
-// defaults, hash -- and, as a stage-1 autoload proof, a site-side
-// stub module that lazy-loads the relief module after the first
-// picture. Stage 1 does not prove core kind dispatch: this page
-// knows demUrl is a raster-dem bundle and declares the entry itself.
-// Stage 2 would move the stub into ecu, fired by the bundle kind.
+// defaults, hash, and the autoload table. The DEM bundle is in the
+// same URL list as the vector bundle; it names its own kind
+// (raster-dem) in its metadata, ecu core dispatches by that kind to
+// the entry below, and loading never blocks the first picture.
 import { Ecu } from './ecu/ecu.js';
 import { parseHash, formatHash } from './hash.js';
 
 const HOKKAIDO_DEM_URL =
   'https://data.source.coop/smartmaps/foil4gr1/yotei/hokkaido.equat';
-// Complete attribution, known before the DEM bundle is opened, so the
-// stub can carry it from the start with shown=0 (ecu builds credits
-// once at open; the line appears when relief is shown). The first
-// part is hokkaido.equat's metadata attribution; if ?dem= points at
-// another bundle, this line must be updated to match it.
+// Method attribution for the autoload entry. ecu joins the DEM
+// bundle's own data credit in front of this line, and the stub
+// carries the joined line from the start with shown=0, so it
+// appears when relief is shown.
 const RELIEF_ATTRIBUTION =
-  'GSI Fundamental Geospatial Data (DEM), processed (resampled and ' +
-  're-tiled) by the Yotei project; Survey Act use approval applied ' +
-  'for, see https://github.com/dwg7/yotei. Sea: produced using ' +
-  'Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence ' +
-  'and Space GmbH 2014-2018 provided under COPERNICUS by the ' +
-  'European Union and ESA; all rights reserved.' +
-  '; Red Relief Image Map method by Tatsuro Chiba, Asia Air Survey ' +
+  'Red Relief Image Map method by Tatsuro Chiba, Asia Air Survey ' +
   '(own implementation); hypsometric tint scheme from dwg7/yotei ' +
   '(CC0); Survey Act approval pending';
 
@@ -77,109 +69,63 @@ const scale0 = hash0?.scale ?? num('scale', 89000);
 const center0 = hash0 ? [hash0.lon, hash0.lat]
   : [num('lon', 140.8151), num('lat', 42.8375)]; // Mt Yotei
 
-// Site-side autoload stub (stage 1). The entry shape is the spec's
-// loader contract; in stage 2 ecu core would build this stub from
-// options.autoload[kind]. Semantics: attribution present from the
-// start with shown=0, pending=1 while loading (dial counts it,
-// settle waits), one swap to the real module, failure is one error
-// event with no retry and a vector-only settle, close during load
-// closes the real module when it resolves. Page settings (mode,
-// density) live in `settings`; the loader reads them at construction
-// and UI changes before the swap are applied on swap.
-function autoloadStub(entry, settings, marks) {
-  if ((entry.slot ?? 'ground') !== 'ground')
-    throw new Error(`autoload: unknown slot ${entry.slot}`);
-  let real = null, state = 'idle', closed = false, failure = null,
-      errorThrown = false;
-  const stub = {
-    name: entry.name,
-    attribution: entry.attribution,
-    get shown() { return real ? real.shown : 0; },
-    get pending() { return real ? real.pending : state === 'failed' ? 0 : 1; },
-    get mode() { return real ? real.mode : settings.mode; },
-    get density() { return real ? real.density : settings.density; },
-    get capWarning() { return real ? real.capWarning : null; },
-    get zoom() { return real ? real.zoom : { order: undefined }; },
-    setMode(m) { settings.mode = m; return real ? real.setMode(m) : true; },
-    setDensity(d) { settings.density = d; if (real) real.setDensity(d); },
-    frame(args) {
-      if (real) return real.frame(args);
-      if (state === 'failed') {
-        if (!errorThrown) { errorThrown = true; throw failure; }
-        return { pending: 0 };
-      }
-      return { pending: 1 };
-    },
-    draw(gl, cam, scale, dpr) { if (real) real.draw(gl, cam, scale, dpr); },
-    stats() {
-      if (real) return real.stats();
-      return state === 'failed'
-        ? { requests: 0, bytes: 0, error: String(failure?.message || failure) }
-        : { requests: 0, bytes: 0, loading: true };
-    },
-    close() { closed = true; if (real) real.close(); },
-    // Called by the page after the first picture, so the relief JS
-    // chain is not read before it. Load starts once; no retry.
-    start() {
-      if (state !== 'idle') return;
-      if ((entry.hatch ?? 1) !== 1) {
-        state = 'failed';
-        failure = new Error(`autoload: hatch ${entry.hatch}, want 1`);
-        marks.failedAt = performance.now();
-        return;
-      }
-      state = 'loading';
-      marks.loadStart = performance.now();
-      entry.load({ canvas: settings.canvas, url: demUrl,
-                   kind: 'raster-dem', meta: null }).then((mod) => {
-        if (closed) { mod.close(); marks.closedRealAt = performance.now(); return; }
-        real = mod; state = 'ready'; marks.swaps++;
-        marks.swapAt = performance.now();
-        if (real.mode !== settings.mode) real.setMode(settings.mode);
-        if (real.density !== settings.density) real.setDensity(settings.density);
-      }, (e) => {
-        if (closed) { marks.failedAfterCloseAt = performance.now(); return; }
-        state = 'failed'; failure = e; marks.failedAt = performance.now();
-      });
-    },
-    get state() { return state; },
-    get real() { return real; },
-  };
-  return stub;
-}
-
 try {
   const canvas = document.getElementById('map');
   const gl = canvas.getContext('webgl2',
     { antialias: true, alpha: false, depth: false, stencil: true });
-  const settings = { canvas, mode: mode0, density: density0 };
+  const settings = { mode: mode0, density: density0 };
   const marks = { swaps: 0, errors: [] };
-  let driver = null;
-  const relief = autoloadStub({
-    name: 'relief', hatch: 1, slot: 'ground',
-    attribution: RELIEF_ATTRIBUTION,
-    load: async ({ canvas, url }) => {
-      // Open the DEM bundle as soon as dem.js arrives, in parallel
-      // with the relief JS chain, instead of after it.
-      const driverP = import('./ecu/dem.js').then(async ({ dem }) => {
-        // Elevation: hokkaido.equat (9,057,215,033 bytes) read by
-        // HTTP Range only -- header, directories, tiles on screen.
-        driver = await dem(url);
-        marks.demOpenedAt = performance.now();
-        return driver;
-      });
-      const reliefP = import('./ecu/relief.js').then(({ relief }) => {
-        marks.jsLoadedAt = performance.now();
-        return relief;
-      });
-      const [drv, reliefModule] = await Promise.all([driverP, reliefP]);
-      return reliefModule({ canvas, gl, driver: drv,
-        density: settings.density, mode: settings.mode,
-        attribution: RELIEF_ATTRIBUTION });
+  let driver = null, real = null;
+  let firstPicture;
+  const firstPictureP = new Promise((r) => { firstPicture = r; });
+  // Page-side view of the autoloaded module for UI/readout. Before
+  // the swap, mode/density are the settings (the loader reads them
+  // at construction); after it, they delegate to the real module.
+  const relief = {
+    get mode() { return real ? real.mode : settings.mode; },
+    get density() { return real ? real.density : settings.density; },
+    get capWarning() { return real ? real.capWarning : null; },
+    get zoom() { return real ? real.zoom : { order: undefined }; },
+    get pending() { return real ? real.pending : marks.failedAt ? 0 : 1; },
+    get shown() { return real ? real.shown : 0; },
+    get state() { return real ? 'ready' : marks.failedAt ? 'failed' : 'loading'; },
+    setMode(m) { settings.mode = m; return real ? real.setMode(m) : true; },
+    setDensity(d) { settings.density = d; if (real) real.setDensity(d); },
+    stats() { return real ? real.stats()
+      : { requests: 0, bytes: 0, loading: !marks.failedAt }; },
+  };
+  const map = await Ecu.open(canvas, [bundle, demUrl], {
+    scale: scale0, center: center0,
+    autoload: {
+      'raster-dem': {
+        name: 'relief', hatch: 1, slot: 'ground',
+        attribution: RELIEF_ATTRIBUTION,
+        load: async ({ canvas, url }) => {
+          // Late load: relief JS is read only after the first
+          // picture, so DEM loading never blocks display start.
+          await firstPictureP;
+          marks.loadStart = performance.now();
+          const driverP = import('./ecu/dem.js').then(async ({ dem }) => {
+            // Elevation: hokkaido.equat (9,057,215,033 bytes) read
+            // by HTTP Range only.
+            driver = await dem(url);
+            marks.demOpenedAt = performance.now();
+            return driver;
+          });
+          const reliefP = import('./ecu/relief.js').then(({ relief }) => {
+            marks.jsLoadedAt = performance.now();
+            return relief;
+          });
+          const [drv, reliefModule] = await Promise.all([driverP, reliefP]);
+          real = reliefModule({ canvas, gl, driver: drv,
+            density: settings.density, mode: settings.mode,
+            attribution: RELIEF_ATTRIBUTION });
+          marks.swaps++; marks.swapAt = performance.now();
+          return real;
+        },
+      },
     },
-  }, settings, marks);
-  const map = await Ecu.open(canvas, [bundle],
-    { scale: scale0, center: center0, modules: [relief] });
+  });
   marks.openedAt = performance.now();
 
   const btns = { rrim: document.getElementById('mode-rrim'),
@@ -212,6 +158,7 @@ try {
   });
   map.on('error', (e) => {
     marks.errors.push({ at: performance.now(), message: String(e?.message || e) });
+    marks.failedAt ??= performance.now();
     document.getElementById('error').textContent =
       'relief unavailable: ' + String(e?.message || e);
   });
@@ -228,7 +175,7 @@ try {
         map.drawnTiles().flat().length > 0) {
       marks.firstPictureAt = performance.now();
       marks.pendingAtFirstPicture = relief.pending;
-      relief.start(); // late load: relief JS is read after this picture
+      firstPicture(); // release the autoload loader after this picture
     }
     if (marks.firstShownAt === undefined && relief.shown > 0) {
       marks.firstShownAt = performance.now();

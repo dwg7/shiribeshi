@@ -1,6 +1,6 @@
 // Elevation from a raster-dem .equat file, read by HTTP Range. CC0-1.0.
-// A module a page chooses (documents/notes/modules.md rule 2): the core
-// refuses kind:"raster-dem" bundles, this opens them. The file is never
+// A module a page chooses (documents/notes/modules.md rule 2), loaded by
+// autoload for kind:"raster-dem" bundles: this opens them. The file is never
 // downloaded whole: header, metadata, directory leaves and the hpxd
 // The container reading follows equat.js in this repository.
 // tiles on the screen. Tile bytes are deflate-raw hpxd, as hpxd.js

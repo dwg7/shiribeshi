@@ -23,13 +23,24 @@ export class Ecu {
 	/** urls: .equat files, the first at the bottom. If one cannot be drawn, none is opened.
 	 *  options: scale, center: [lon, lat], yozora(layer, props, type) for data that is not in the yozora schema,
 	 *  style: a table of colours (nightsky.js), renderer(canvas, again): makes what draws, or a Promise of it (globe.js),
-	 *  modules: parts a page hands over (documents/notes/interfaces.md). The core imports none of them */
+	 *  modules: parts a page hands over (documents/notes/interfaces.md). The core imports none of them.
+	 *  autoload: kind -> { name, hatch, attribution, load } for bundles that are not vector bundles.
+	 *  The page writes the table; a bundle only names its kind. Loading never blocks the first picture. */
 	static async open(canvas, urls, options = {}) {
-		const files = await Promise.all([urls].flat().map((u) => Equat.open(u, !!options.yozora)));
-		if (!files.length) throw new Error("ecu: no .equat file was given.");
+		for (const [kind, entry] of Object.entries(options.autoload ?? {}))
+			if (entry?.slot !== undefined && entry.slot !== "ground")
+				throw new Error(`ecu: autoload slot "${entry.slot}" for "${kind}" is not known. The one slot is "ground".`);
+		const opened = await Promise.all([urls].flat().map((u) => Equat.open(u, !!options.yozora, options.autoload)));
+		if (!opened.length) throw new Error("ecu: no .equat file was given.");
+		const files = opened.filter((f) => !f.kind), stubs = opened.filter((f) => f.kind)
+			.map((f) => autoloadStub(options.autoload[f.kind], f, canvas));
+		if (!files.length) throw new Error("ecu: no vector .equat file was given. A module bundle needs a vector bundle under it.");
 		let map;
 		const again = () => map?.go({});
-		return (map = new Ecu(canvas, files, options, await (options.renderer?.(canvas, again) ?? new Globe(canvas, again))));
+		map = new Ecu(canvas, files, { ...options, modules: [...[options.modules ?? []].flat(), ...stubs] },
+			await (options.renderer?.(canvas, again) ?? new Globe(canvas, again)));
+		for (const stub of stubs) stub.start();   // after the map exists: the first picture does not wait
+		return map;
 	}
 
 	#style;
@@ -137,6 +148,7 @@ export class Ecu {
 		const here = cells.map((c) => this.#cells.get(c.key)).filter(ready), done = here.length === cells.length;
 		const tiles = this.files.map((_, i) => [...new Set([...(done ? [] : this.#shown[i] ?? []), ...here.map((s) => s.tiles[i])])].filter((t) => t && this.globe.has(t)));
 		let pending = 0;
+		for (const m of this.modules) if (m.autoload && m.error && !m.reported) { m.reported = true; this.#emit("error", m.error); }
 		for (const m of this.modules) {
 			try {
 				const said = m.frame?.({ scale, cells, on, order, gl: this.globe.gl })?.pending ?? m.pending ?? 0;
@@ -301,6 +313,42 @@ export class Ecu {
 		this.sizes.observe(cv);
 	}
 }
+
+/** The stub a page's autoload entry gets while its module loads (interfaces.md).
+	 *  It is a module like any other: pending 1, shown 0, its attribution from the start.
+	 *  The loader runs once, after open; failure is held for the first frame's error event. */
+	export function autoloadStub(entry, file, canvas) {
+		let real = null, closed = false, started = false;
+		const stub = {
+			autoload: true, error: null, reported: false,
+			attribution: [file.attribution, entry?.attribution].filter(Boolean).join("; "),   // data credit, then the page's line
+			get name() { return real?.name ?? entry?.name ?? file.kind; },
+			get shown() { return real ? real.shown ?? 1 : 0; },
+			get pending() { return real ? real.pending ?? 0 : stub.error ? 0 : 1; },
+			frame(args) { return real ? real.frame?.(args) : { pending: stub.error ? 0 : 1 }; },
+			draw(...args) { real?.draw?.(...args); },
+			stats() {
+				if (real) return real.stats?.() ?? {};
+				return stub.error ? { requests: 0, bytes: 0, error: String(stub.error.message ?? stub.error) }
+					: { requests: 0, bytes: 0, loading: true };
+			},
+			close() { closed = true; real?.close?.(); },
+			start() {
+				if (started) return;
+				started = true;
+				if ((entry?.hatch ?? 1) !== 1) { stub.error = new Error(`ecu: autoload hatch ${entry.hatch} for "${file.kind}" is not hatch 1.`); return; }
+				if (typeof entry?.load !== "function") { stub.error = new Error(`ecu: autoload entry for "${file.kind}" has no load function.`); return; }
+				Promise.resolve().then(() => entry.load({ canvas, url: file.url, kind: file.kind, meta: file.meta })).then((m) => {
+					if (!m || typeof m !== "object") throw new Error("ecu: a module is an object (documents/notes/interfaces.md).");
+					for (const k of ["frame", "draw", "stats", "close"])
+						if (m[k] !== undefined && typeof m[k] !== "function") throw new Error(`ecu: module ${k} must be a function.`);
+					if (closed) { m.close?.(); return; }   // the map is gone: free it, never draw with it
+					real = m;
+				}).catch((e) => { if (!closed) stub.error = e instanceof Error ? e : new Error(String(e)); });
+			},
+		};
+		return stub;
+	}
 
 const wrap = (lon) => (lon >= -180 && lon < 180 ? lon : ((lon + 540) % 360 + 360) % 360 - 180);
 /** Forget the oldest entries that this frame did not use */

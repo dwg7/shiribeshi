@@ -13,10 +13,9 @@ library and the relief module live in dwg7/ecu.
   `osm-world-1.equat` (dwg7/mix). Neither bundle is downloaded whole.
 - `docs/ecu/` — vendored, unmodified copy of dwg7/ecu `docs/ecu/`
   (core, hatch, hpxd driver, relief module) at ecu main
-  `cf7cef9`; see `docs/ecu/VENDORED.md`. No local patches: site code
-  only chooses bundles, UI and defaults and hands ecu a stub module
-  in `options.modules` that lazy-loads the relief module (stage-1
-  autoload proof, below). Experiments happen here; ecu changes
+  `4032524`; see `docs/ecu/VENDORED.md`. No local patches: site code
+  only chooses bundles, UI, defaults and the autoload table
+  (below). Experiments happen here; ecu changes
   land in dwg7/ecu first and this copy is updated wholesale.
 - `docs/hash.js` — scale-denominator URL hash (`#S25000/lat/lon`).
 - `test/verify.py` — headless verification used during development.
@@ -33,7 +32,7 @@ width is computed per tile from J^-1. Tiles on the face-1 diagonal
 (x + y = 1, about 41.8° authalic) carry two Jacobians chosen per
 pixel. Version 1 is face 1 only; other faces are an explicit error.
 
-## Autoload stage 1 (2026-12-31)
+## Autoload (stage 1 proof, stage 2 landed)
 
 `docs/map.html` no longer imports `dem.js` / `relief.js` statically.
 It hands ecu a site-side stub module (attribution present from the
@@ -146,3 +145,19 @@ were removed in the same change.
   Per-face PMTiles bundles (equaltiles-dem itself) are not read:
   that container needs separate work. Masked real v3/v4 tiles and
   browser real-device decode are unverified.
+
+Stage 2 (2027-01-01): ecu main `4032524` (PR #26) vendored
+wholesale; the site-side stub is gone. `docs/map.html` puts the DEM
+bundle in the same URL list as the vector bundle and declares
+`options.autoload['raster-dem']`; the bundle names its kind in its
+metadata and ecu core dispatches to the entry, whose loader
+dynamic-imports `dem.js`/`relief.js` after the first picture.
+Verified headless (SwiftShader, Range proxy, Mt Yotei 1:89,000):
+vector first picture with pending 1, one swap, settle after swap,
+attribution with relief, relief JS read only after the first
+picture, DEM driver 53 requests / 6,720,274 bytes (plus one
+16,384-byte metadata head read by core kind dispatch), glError 0.
+One throttled run (150 ms / 1.6 Mbit/s): first picture 4,883 ms
+(stage-1 median was 3,316 ms; single run, proxy variance included),
+settle 49,675 ms. Real-GPU frame time, direct browser Range/CORS
+and visual pop-in on a real device remain unverified.

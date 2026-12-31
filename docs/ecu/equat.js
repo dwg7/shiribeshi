@@ -16,19 +16,21 @@ export class Equat {
 	bytes = 0;
 	#leaves = new Map();
 
-	/** any: do not ask for the layers of the yozora schema */
-	static async open(url, any) {
-		try { return await Equat.#open(url, any); } catch (e) { throw new Error(`${e.message} (${nameOf(url)})`, { cause: e }); }
+	/** any: do not ask for the layers of the yozora schema.
+	 *  autoload: the page's kind -> entry table (interfaces.md). A bundle whose kind is in it
+	 *  is not checked as a vector bundle; ecu.js hands it to that entry's loader. */
+	static async open(url, any, autoload) {
+		try { return await Equat.#open(url, any, autoload); } catch (e) { throw new Error(`${e.message} (${nameOf(url)})`, { cause: e }); }
 	}
-	static async #open(url, any) {
+	static async #open(url, any, autoload) {
 		if (/(\/|\.json|\.pmtiles)$/i.test(String(url).split(/[?#]/)[0])) fail("this looks like a bundle of 12 PMTiles files or its catalog. ecu opens one .equat file. Pack the bundle with `equat pack` first.");
 		const e = new Equat();
 		e.url = String(url); e.name = nameOf(url);
-		await e.#init(any);
+		await e.#init(any, autoload);
 		return e;
 	}
 
-	async #init(any) {
+	async #init(any, autoload) {
 		const b = (this.head = await this.#range(0, HEAD, true));
 		if (String.fromCharCode(...b.subarray(0, 7)) === "PMTiles") fail("this is a PMTiles file. ecu opens one .equat file.");
 		if (b.length < 144 || String.fromCharCode(...b.subarray(0, 7)) !== "equat\0\0") fail("this is not an .equat file.");
@@ -40,7 +42,14 @@ export class Equat {
 		this.center = [deg(0x77), deg(0x7b)];
 		for (const z of [this.zip, this.tileZip]) if (z > GZIP) fail("this file uses brotli or zstd. ecu reads gzip only.");
 		const meta = u64(32) ? JSON.parse(new TextDecoder().decode(await unzip(await this.#range(u64(24), u64(32)), this.zip))) : {};
-		if (meta.kind !== undefined) fail(`this bundle holds "${meta.kind}". ecu draws vector bundles only.`);
+		if (meta.kind !== undefined) {
+			// a module bundle: the catalog names its kind, the page's table says what loads for it.
+			// Nothing in the metadata is an instruction; in particular no URL in it is ever imported.
+			if (!autoload || !Object.hasOwn(autoload, meta.kind) || !autoload[meta.kind]) fail(`this bundle holds "${meta.kind}". ecu draws vector bundles only, unless options.autoload names a module for that kind.`);
+			this.kind = meta.kind; this.meta = meta;
+			this.attribution = String(meta.attribution ?? meta.source ?? "");
+			return;
+		}
 		if (meta.lat !== "authalic") fail(`this bundle is on the ${meta.lat ?? "geodetic"} latitude, so it would be drawn up to 14 km off. ecu draws authalic bundles only. Bake it again on the authalic latitude.`);
 		if (!["WGS84", "GRS80"].includes(String(meta.ellipsoid ?? "WGS84").toUpperCase())) fail(`the ellipsoid "${meta.ellipsoid}" is not WGS84 or GRS80.`);
 		if (b[0x63] !== MLT) fail(`the tiles are ${b[0x63] === 1 ? "MVT" : "not MLT"}. ecu reads MLT only. Bake the bundle again as MLT.`);
