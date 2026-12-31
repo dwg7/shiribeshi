@@ -14,8 +14,9 @@ library and the relief module live in dwg7/ecu.
 - `docs/ecu/` — vendored, unmodified copy of dwg7/ecu `docs/ecu/`
   (core, hatch, hpxd driver, relief module) at ecu main
   `cf7cef9`; see `docs/ecu/VENDORED.md`. No local patches: site code
-  only chooses bundles, UI and defaults and hands the relief module
-  to ecu in `options.modules`. Experiments happen here; ecu changes
+  only chooses bundles, UI and defaults and hands ecu a stub module
+  in `options.modules` that lazy-loads the relief module (stage-1
+  autoload proof, below). Experiments happen here; ecu changes
   land in dwg7/ecu first and this copy is updated wholesale.
 - `docs/hash.js` — scale-denominator URL hash (`#S25000/lat/lon`).
 - `test/verify.py` — headless verification used during development.
@@ -31,6 +32,34 @@ ecu-side overlay opacity; redequal constants are unchanged. Halo
 width is computed per tile from J^-1. Tiles on the face-1 diagonal
 (x + y = 1, about 41.8° authalic) carry two Jacobians chosen per
 pixel. Version 1 is face 1 only; other faces are an explicit error.
+
+## Autoload stage 1 (2026-12-31)
+
+`docs/map.html` no longer imports `dem.js` / `relief.js` statically.
+It hands ecu a site-side stub module (attribution present from the
+start with `shown=0`, `pending=1` while loading) and starts the
+dynamic `import()` after the first picture is drawn, so the relief
+JS chain (13 files, 111,949 bytes) is not read before it. One swap
+to the real module; failure is one error event, no retry, and the
+map settles vector-only; mode/density changes before the swap are
+applied on swap. This proves late loading only: the page knows the
+DEM bundle and declares the entry itself, so core kind dispatch
+(`options.autoload[kind]` in ecu, stage 2) is not proven here.
+Measured headless (SwiftShader, Range proxy, Mt Yotei 1:89,000,
+150 ms / 1.6 Mbit/s throttle, median of 5): first picture 3,316 ms
+vs 5,054 ms for the explicit-import version; relief JS first read
+at/after the first picture in every run; one swap, settle after the
+swap, attribution appears with the relief; DEM 53 requests /
+6,720,274 bytes (6,575,321 in runs where a prefetch tile had not
+landed by settle, same as baseline). Load-start to swap was
+2,114 ms median under throttle (JS chain 1,279 ms; DEM bundle open
+overlaps it and finishes last), so the 300 ms local-vendor target
+is not met when the loader also opens the DEM bundle over the
+network; unthrottled JS alone was ~0.2 s. Settle was later than
+baseline (52,370 ms vs 48,969 ms median): the first picture is
+earlier, the finished picture is not. Real-GPU frame time, direct
+browser Range/CORS and the
+visual pop-in judgement on a real device remain unverified.
 
 ## Credits and status
 
