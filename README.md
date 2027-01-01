@@ -3,7 +3,7 @@
 shiribeshi is a rendering of the yotei product, and part of Yotei.
 The site title is kept short; the explanation lives here.
 
-A web map of Hokkaido drawn on the ellipsoid itself — EqualTiles
+A web map of Japan drawn on the ellipsoid itself — EqualTiles
 (HEALPix, authalic latitude) tiles, a scale denominator instead of
 a zoom level, and terrain relief painted over the land: the Red
 Relief Image Map, or a hypsometric tint, at the flip of a switch.
@@ -39,17 +39,17 @@ blank, no flicker.
 
 ## Data, read by Range
 
-Elevation is `hokkaido.equat` from the yotei project
-(https://dwg7.unopengis.org/yotei/): 9,057,215,033 bytes,
+Elevation is `japan.equat` from the yotei project
+(https://dwg7.unopengis.org/yotei/): 46,045,475,698 bytes,
 EqualTiles A, orders 0–13, hpxd v2, hosted on Source Cooperative.
 The browser never downloads it whole — it Range-reads the header,
 the directories, and only the elevation tiles on screen (plus
 their halo neighbours and ancestors, which the parent-diff hpxd
-encoding needs). A first view costs a few megabytes, not nine
+encoding needs). A first view costs a few megabytes, not forty-six
 gigabytes. The vector base map is the `osm-world-1.equat` bundle
 from dwg7/mix, in the yozora schema with the nightsky style.
 
-Coverage is the DEM's coverage: Hokkaido, face 1 of the HEALPix
+Coverage is the DEM's coverage: Japan, face 1 of the HEALPix
 sphere. Outside it the map still draws, without relief.
 
 Status: published as dwg7/shiribeshi, part of Yotei. Survey Act
@@ -59,7 +59,7 @@ change or be withdrawn.
 - `docs/index.html` — front page: title, map links, credits.
 - `docs/map.html` — fullscreen ecu map with hypsometric tint / RRIM
   toggle and an order-density parameter. Elevation is read by HTTP
-  Range from `hokkaido.equat` (EqualTiles A, orders 0–13, hpxd v2,
+  Range from `japan.equat` (EqualTiles A, orders 0–13, hpxd v2,
   via https://dwg7.unopengis.org/yotei/); the vector base is
   `osm-world-1.equat` (dwg7/mix). Neither bundle is downloaded whole.
 - `docs/ecu/` — vendored, unmodified copy of dwg7/ecu `docs/ecu/`

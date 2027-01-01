@@ -45,8 +45,8 @@ import { Ecu } from './ecu/ecu.js';
 import { scaleRange } from './ecu/view.js';
 import { parseHash, formatHash } from './hash.js';
 
-const HOKKAIDO_DEM_URL =
-  'https://data.source.coop/smartmaps/foil4gr1/yotei/hokkaido.equat';
+const JAPAN_DEM_URL =
+  'https://data.source.coop/smartmaps/foil4gr1/yotei/japan.equat';
 // Method attribution for the autoload entry. ecu joins the DEM
 // bundle's own data credit in front of this line, and the stub
 // carries the joined line from the start with shown=0, so it
@@ -60,7 +60,7 @@ const params = new URLSearchParams(location.search);
 const num = (k, d) => { const v = Number(params.get(k)); return Number.isFinite(v) && params.has(k) ? v : d; };
 const bundle = params.get('bundle')
   ?? 'https://data.source.coop/smartmaps/foil4gr1/mix/osm-world-1.equat';
-const demUrl = params.get('dem') ?? HOKKAIDO_DEM_URL;
+const demUrl = params.get('dem') ?? JAPAN_DEM_URL;
 const mode0 = params.get('mode') === 'tint' ? 'tint' : 'rrim';
 const density0 = Math.max(-1, Math.min(1, num('density', 0)));
 // Hash (#S25000/lat/lon, scale denominator) wins over query scale/lat/lon;
@@ -130,7 +130,7 @@ try {
           await firstPictureP;
           marks.loadStart = performance.now();
           const driverP = import('./ecu/dem.js').then(({ demLazy }) => {
-            // Elevation: hokkaido.equat (9,057,215,033 bytes) read
+            // Elevation: japan.equat (46,045,475,698 bytes) read
             // by HTTP Range only. Lazy: the driver returns at once
             // (head/meta are the core's kind-check reads, reused);
             // the root directory and tiles are read in the
@@ -156,7 +156,7 @@ try {
     },
   });
   marks.openedAt = performance.now();
-  // hokkaido.equat reaches order 13; widen now so zoom-in and a
+  // japan.equat reaches order 13; widen now so zoom-in and a
   // deep hash work before the DEM has loaded, then restore a
   // starting scale the ground-only range had clamped.
   widenOverzoom(13);

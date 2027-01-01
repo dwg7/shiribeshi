@@ -4,7 +4,7 @@ import requests
 from playwright.sync_api import sync_playwright
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 UP = {"/proxy/osm-world-1.equat":"https://data.source.coop/smartmaps/foil4gr1/mix/osm-world-1.equat",
-"/proxy/hokkaido.equat":"https://data.source.coop/smartmaps/foil4gr1/yotei/hokkaido.equat"}
+"/proxy/japan.equat":"https://data.source.coop/smartmaps/foil4gr1/yotei/japan.equat"}
 counts={k:{"requests":0,"bytes":0} for k in UP}
 session=requests.Session()
 class H(http.server.SimpleHTTPRequestHandler):
@@ -32,7 +32,7 @@ class H(http.server.SimpleHTTPRequestHandler):
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(H,directory=str(ROOT)))
 port=server.server_address[1]
 threading.Thread(target=server.serve_forever,daemon=True).start()
-Q="?bundle=/proxy/osm-world-1.equat&dem=/proxy/hokkaido.equat"
+Q="?bundle=/proxy/osm-world-1.equat&dem=/proxy/japan.equat"
 CAP="""async (name) => {
   const c=document.getElementById('map');
   await new Promise(res=>{let d=false;window.__map.on('draw',()=>{if(!d){d=true;res();}});window.__map.go({});});
