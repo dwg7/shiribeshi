@@ -42,6 +42,7 @@
 // (raster-dem) in its metadata, ecu core dispatches by that kind to
 // the entry below, and loading never blocks the first picture.
 import { Ecu } from './ecu/ecu.js';
+import { scaleRange } from './ecu/view.js';
 import { parseHash, formatHash } from './hash.js';
 
 const HOKKAIDO_DEM_URL =
@@ -94,7 +95,30 @@ try {
     stats() { return real ? real.stats()
       : { requests: 0, bytes: 0, loading: !marks.failedAt }; },
   };
-  const map = await Ecu.open(canvas, [bundle, { url: demUrl, lazy: true }], {
+  // Overzoom is page policy here. ecu's scale range is computed
+  // from the required bundles and the modules present at open; the
+  // lazy DEM stub carries no orders yet, so the ground bundle
+  // (maxOrder 8) alone would stop zoom-in at 1:11,103 even though
+  // the DEM reaches order 13. Widen the finest end toward ecu's own
+  // convention for the DEM (EXTRA orders past its maxOrder, about
+  // 1:347): the finest ground and relief tiles are simply enlarged,
+  // and no tile past either bundle's maxOrder is ever requested.
+  // The floor stops at 1:650 for now, measured: at Mt Yotei the
+  // relief still draws at 1:625 but is gone at 1:600 (solid
+  // landcover, shown tiles present), while Sapporo and five other
+  // Hokkaido towns still draw at 1:500. That looks like the land
+  // stencil failing at very low camera height in ecu, so the
+  // ecu-side follow-ups are for the core range to take in a lazy
+  // module's orders once known, and for the stencil to hold at
+  // overzoom heights; then this floor can go to 1:347.
+  const OVERZOOM_FLOOR = 650;
+  let map = null;
+  const widenOverzoom = (maxOrder) => {
+    if (!map || !Number.isFinite(maxOrder)) return;
+    map.range[0] = Math.min(map.range[0],
+      Math.max(OVERZOOM_FLOOR, scaleRange(0, maxOrder, map.body)[0]));
+  };
+  map = await Ecu.open(canvas, [bundle, { url: demUrl, lazy: true }], {
     scale: scale0, center: center0,
     autoload: {
       'raster-dem': {
@@ -112,6 +136,7 @@ try {
             // the root directory and tiles are read in the
             // background and counted by the odometer as they come.
             driver = demLazy(url, { meta, head, etag });
+            widenOverzoom(driver.maxOrder);
             driver.ready.then(() => { marks.demOpenedAt = performance.now(); },
               () => {});
             return driver;
@@ -131,6 +156,11 @@ try {
     },
   });
   marks.openedAt = performance.now();
+  // hokkaido.equat reaches order 13; widen now so zoom-in and a
+  // deep hash work before the DEM has loaded, then restore a
+  // starting scale the ground-only range had clamped.
+  widenOverzoom(13);
+  if (map.view.scale !== scale0) map.go({ scale: scale0 });
 
   const btns = { rrim: document.getElementById('mode-rrim'),
                  tint: document.getElementById('mode-tint') };
