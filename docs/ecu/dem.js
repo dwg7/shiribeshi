@@ -10,7 +10,7 @@
 //   const driver = demLazy(url, { meta, head, etag });  // returns at once
 //   const map = await Ecu.open(canvas, ["world.equat"],
 //     { modules: [relief({ canvas, driver })] });
-import { interleave } from "./hpx.js";
+import { bodyOf, interleave } from "./hpx.js";
 import { createDecoder } from "./hpxd.js";
 import { tileJacobian, sampleMetres } from "./relief-grid.js";
 
@@ -111,6 +111,8 @@ export class EquatDem {
     d.dataOff = u64(56); d.dataLen = u64(64);
     d.zip = head[0x61]; d.tileZip = head[0x62]; d.tileType = head[0x63];
     d.minOrder = head[0x64]; d.maxOrder = head[0x65];
+    const deg = o => new DataView(head.buffer, head.byteOffset).getInt32(o, true) / 1e7;
+    d.center = [deg(0x77), deg(0x7b)];
     if (d.zip > 2 || d.tileZip > 2)
       throw new Error(`equat-dem: compression ${d.zip}/${d.tileZip} unknown`);
     if (!(d.metaLen > 0) || !(d.rootLen > 0))
@@ -126,15 +128,15 @@ export class EquatDem {
       throw new Error(`equat-dem: kind/format ${d.meta.kind}/${d.meta.format}, want raster-dem/hpxd`);
     if (d.meta.width !== undefined && d.meta.width !== 512)
       throw new Error(`equat-dem: tile width ${d.meta.width}, want 512`);
-    if (d.meta.ellipsoid !== undefined &&
-        !/^(grs ?80|wgs ?84)$/i.test(String(d.meta.ellipsoid)))
-      throw new Error(`equat-dem: ellipsoid ${d.meta.ellipsoid}, want GRS 80 or WGS 84`);
+    d.body = bodyOf(d.meta.ellipsoid);
+    if (!d.body)
+      throw new Error(`equat-dem: ellipsoid ${d.meta.ellipsoid} is not one ecu knows (WGS84, GRS80, Moon, Mars, Mercury, Venus)`);
     for (const k of ['rootOrder', 'orderStep'])
       if (d.meta[k] !== undefined &&
           (!Number.isInteger(d.meta[k]) || d.meta[k] < (k === 'orderStep' ? 1 : 0) || d.meta[k] > 30))
         throw new Error(`equat-dem: ${k} ${d.meta[k]} out of range`);
     if (d.meta.lat !== 'authalic')
-      throw new Error(`equat-dem: lat ${d.meta.lat ?? 'missing'}, want authalic; a geodetic bundle would be drawn up to 14 km off`);
+      throw new Error(`equat-dem: lat ${d.meta.lat ?? 'missing'}, want authalic; a geodetic bundle would be drawn in the wrong place`);
   }
 
   async #root() {
@@ -250,7 +252,8 @@ function driver(dem) {
     rootOrder: dem.meta.rootOrder ?? dem.minOrder,
     orderStep: dem.meta.orderStep ?? 1 });
   return {
-    dem, attribution: dem.meta?.attribution ?? dem.meta?.source ?? "",
+    dem, body: dem.body, center: dem.center,
+    attribution: dem.meta?.attribution ?? dem.meta?.source ?? "",
     minOrder: dem.minOrder, maxOrder: dem.maxOrder,
     ready: dem.ready ?? Promise.resolve(dem),
     close: () => dem.close(),
@@ -260,8 +263,8 @@ function driver(dem) {
       const t = await decoder().heights(order, ix, iy, face);
       if (!t) throw new Error(`equat-dem: tile ${order}/${ix}/${iy} missing`);
       return { face, order, ix, iy, width: t.width, heights: t.data,
-        valid: t.valid, jacobian: tileJacobian(face, order, ix, iy),
-        scaleDenominator, sampleMetres: sampleMetres(order) };
+        valid: t.valid, jacobian: tileJacobian(face, order, ix, iy, dem.body.authalicR),
+        scaleDenominator, sampleMetres: sampleMetres(order, dem.body.authalicR) };
     },
   };
 }

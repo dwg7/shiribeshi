@@ -23,6 +23,9 @@ function interp(stops,h){
   return stops.at(-1)[1];
 }
 export const waterAlpha=h=>interp(YOTEI_WATER_ALPHA,h);
+/** Colour from page-given stops [[height, [r,g,b]], …], no water band:
+ *  the stops are the page's knowledge of its body (interfaces.md). */
+export function stopsColour(stops, h){ return interp(stops, h).map(v=>Math.round(v)); }
 export function yoteiColour(h){ // base tint + water band composited, RGB 0-255
   const base=interp(YOTEI_STOPS,h), a=waterAlpha(h);
   return base.map((v,k)=>Math.round(v*(1-a)+YOTEI_WATER[k]*a));

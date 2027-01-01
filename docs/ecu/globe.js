@@ -7,20 +7,19 @@
 // Areas: fans of triangles into the stencil (non-zero winding), then one cover in the colour. So no triangulation is needed.
 // Lines: one instance for each segment, its width in screen px.
 
-import { A, ecef, faceToLonLat } from "./hpx.js";
+import { EARTH, ecef, faceToLonLat } from "./hpx.js";
 import { AREA as AREAS } from "./yozora.js";
 import { PX, pick, toView } from "./view.js";
 
 const SEG = 16, W = SEG + 1;
 const HEAD = `#version 300 es
-precision highp float; uniform vec3 u_core, u_off; uniform float u_k; uniform vec2 u_size; uniform vec4 u_color, u_pen;
-const float R = ${A}.0;
+precision highp float; uniform vec3 u_core, u_off; uniform float u_k, u_r; uniform vec2 u_size; uniform vec4 u_color, u_pen;
 `;
 // a point behind the horizon goes to the horizon, so that areas keep their shape at the rim
 const PLACE = HEAD + `uniform mat3 u_rot; layout(location = 0) in vec4 a; layout(location = 1) in vec4 b;
 vec3 place(vec3 p) {
 	vec3 v = u_rot * p + u_off, n = normalize(v - u_core); bool seen = dot(v, n) < 0.0;
-	if (!seen) { float d = length(u_core), c = R / d; vec3 u = -u_core / d; v = u_core + R * (c * u + sqrt(1.0 - c * c) * normalize(n - dot(n, u) * u)); }
+	if (!seen) { float d = length(u_core), c = u_r / d; vec3 u = -u_core / d; v = u_core + u_r * (c * u + sqrt(1.0 - c * c) * normalize(n - dot(n, u) * u)); }
 	return vec3(v.xy * u_k / -v.z, seen);
 }
 `;
@@ -29,7 +28,7 @@ const ALL = `#version 300 es
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, 0, 1); }`;
 const GLOBE = [ALL, HEAD + `out vec4 o; void main() {
 	vec3 d = normalize(vec3(gl_FragCoord.xy - u_size / 2.0, -u_k));
-	if (length(u_core - dot(d, u_core) * d) > R) discard;
+	if (length(u_core - dot(d, u_core) * d) > u_r) discard;
 	o = u_color; }`];
 // u_pen: half the width, and for dashes: px on, px on and off, px for each metre
 const LINE = [PLACE + `out vec2 q; flat out vec2 s;
@@ -79,7 +78,7 @@ export class Globe {
 			gl.linkProgram(p);
 			if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error("ecu: " + gl.getProgramInfoLog(p));
 			const u = { p };
-			for (const n of ["rot", "core", "off", "k", "size", "color", "pen"]) u[n] = gl.getUniformLocation(p, "u_" + n);
+			for (const n of ["rot", "core", "off", "k", "r", "size", "color", "pen"]) u[n] = gl.getUniformLocation(p, "u_" + n);
 			return u;
 		});
 		this.blank = gl.createVertexArray();
@@ -91,9 +90,9 @@ export class Globe {
 	get lost() { return this.gl.isContextLost(); }
 	has(t) { return this.#tiles.has(t); }
 	/** One tile -> one buffer of points [x, y, z, metres along the line], one of fans, and where each style and rank is in them */
-	add(t) {
+	add(t, body = EARTH) {
 		const gl = this.gl, n = 2 ** t.order, grid = [];
-		for (let r = 0; r < W; r++) for (let q = 0; q < W; q++) grid.push(ecef(...faceToLonLat(t.face, (t.ix + q / SEG) / n, (t.iy + r / SEG) / n)));
+		for (let r = 0; r < W; r++) for (let q = 0; q < W; q++) grid.push(ecef(...faceToLonLat(t.face, (t.ix + q / SEG) / n, (t.iy + r / SEG) / n, body), 0, body));
 		// where the ground is round on the screen, edges are cut into short pieces
 		const ctr = grid[(grid.length - 1) / 2], cut = t.order < 8 ? SEG : 0, side = Math.hypot(...ctr.map((_, k) => grid.at(-1)[k] - grid[0][k])) / Math.SQRT2;
 		const features = { ground: new Map([[0, [{ parts: [[0, 0, 1, 0, 1, 1, 0, 1]] }]]]), ...t.features }, groups = {}, I = [];
@@ -156,7 +155,7 @@ export class Globe {
 		for (const s of [this.area, this.line, this.globe]) {
 			gl.useProgram(s.p);
 			gl.uniformMatrix3fv(s.rot, false, [e[0], n[0], u[0], e[1], n[1], u[1], e[2], n[2], u[2]]);
-			gl.uniform3fv(s.core, core); gl.uniform1f(s.k, cam.f * dpr); gl.uniform2f(s.size, w, h);
+			gl.uniform3fv(s.core, core); gl.uniform1f(s.k, cam.f * dpr); gl.uniform1f(s.r, cam.body.a); gl.uniform2f(s.size, w, h);
 		}
 		const cover = (color) => { gl.useProgram(this.globe.p); gl.uniform4fv(this.globe.color, color); gl.bindVertexArray(this.blank); gl.drawArrays(gl.TRIANGLES, 0, 3); };
 		if (!full) cover(plain);
@@ -224,8 +223,12 @@ export class Globe {
 			// Lines, buildings and names follow. A module restores the GL state it changes.
 			const base = new Set(["land", "water", "landcover"]);
 			for (const [i, on] of groups) { if (i) areas(on, "ground", plain); drawGroup([i, on], base); }
-			for (const [, on] of groups) areas(on, "land", plain, true, true);
-			gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.NOTEQUAL, 0, 255); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+			// Earth: the module draws inside the land stencil. Another body has
+			// no land to stencil by; its ground is the whole disc (interfaces.md).
+			if (cam.body.earth) {
+				for (const [, on] of groups) areas(on, "land", plain, true, true);
+				gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.NOTEQUAL, 0, 255); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+			}
 			for (const m of ground) try { m.draw(gl, cam, scale, dpr); }
 				catch (e) { this.moduleError ??= e; }   // a module must not crash the map
 				finally { gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);

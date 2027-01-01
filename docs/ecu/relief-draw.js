@@ -6,21 +6,20 @@
 // Tiles are textures baked once per tile (relief-texture.js).
 // Strength is overlay opacity; the shading constants do not change.
 // Face 1 only for now; other faces are skipped by the module.
-import { A, ecef, faceToLonLat } from "./hpx.js";
+import { ecef, faceToLonLat } from "./hpx.js";
 import { toView } from "./view.js";
 
 const VS = `#version 300 es
 precision highp float;
-uniform mat3 u_rot; uniform vec3 u_core, u_off; uniform float u_k; uniform vec2 u_size;
+uniform mat3 u_rot; uniform vec3 u_core, u_off; uniform float u_k, u_r; uniform vec2 u_size;
 layout(location=0) in vec3 a; layout(location=1) in vec2 uv; out vec2 v_uv;
-const float R = ${A}.0;
 void main(){ vec3 v = u_rot * a + u_off; v_uv = uv;
   // a point behind the horizon goes to the horizon (as in globe.js),
   // so a tile at the rim does not mirror onto land
   vec3 n = normalize(v - u_core);
-  if (dot(v, n) >= 0.0) { float d = length(u_core), c = R / d;
+  if (dot(v, n) >= 0.0) { float d = length(u_core), c = u_r / d;
     vec3 u = -u_core / d;
-    v = u_core + R * (c * u + sqrt(1.0 - c * c) * normalize(n - dot(n, u) * u)); }
+    v = u_core + u_r * (c * u + sqrt(1.0 - c * c) * normalize(n - dot(n, u) * u)); }
   gl_Position = vec4(v.xy * u_k / -v.z * 2.0 / u_size, 0, 1); }`;
 const FS = `#version 300 es
 precision highp float; uniform sampler2D u_tex; uniform float u_opacity; in vec2 v_uv; out vec4 o;
@@ -31,15 +30,15 @@ export function createRelief(tiles, {opacity=1}={}) { // tiles: [{face,order,ix,
   // + texture identity; set/order changes rebuild only the diff.
   const texIds = new WeakMap(); let nextTexId = 1;
   const texId = tex => { if (!texIds.has(tex)) texIds.set(tex, nextTexId++); return texIds.get(tex); };
-  const keyOfTile = t => `${t.order}/${t.ix}/${t.iy}/${t.bucket??''}/${t.mode??''}/${t.neighbourMask??''}/x${texId(t.texture)}`;
-  let prog = null, uni = null, lastGl = null, current = tiles.filter(t=>t.texture && t.face===1);
+  const keyOfTile = t => `${bodyKey}/${t.order}/${t.ix}/${t.iy}/${t.bucket??''}/${t.mode??''}/${t.neighbourMask??''}/x${texId(t.texture)}`;
+  let prog = null, uni = null, lastGl = null, bodyKey = "", current = tiles.filter(t=>t.texture && t.face===1);
   const cache = new Map(); // key -> built
   let builds = 0, reuses = 0;
-  function buildOne(gl, t) {
+  function buildOne(gl, t, body) {
     const n = 2 ** t.order, SEG = 16, pts = [], uvs = [], idx = [];
-    const ctr = ecef(...faceToLonLat(t.face, (t.ix + .5) / n, (t.iy + .5) / n));
+    const ctr = ecef(...faceToLonLat(t.face, (t.ix + .5) / n, (t.iy + .5) / n, body), 0, body);
     for (let r = 0; r <= SEG; r++) for (let q = 0; q <= SEG; q++) {
-      const p = ecef(...faceToLonLat(t.face, (t.ix + q / SEG) / n, (t.iy + r / SEG) / n));
+      const p = ecef(...faceToLonLat(t.face, (t.ix + q / SEG) / n, (t.iy + r / SEG) / n, body), 0, body);
       pts.push(p[0]-ctr[0], p[1]-ctr[1], p[2]-ctr[2]); uvs.push(t.uvRect[0]+(t.uvRect[2]-t.uvRect[0])*q/SEG, 1-(t.uvRect[1]+(t.uvRect[3]-t.uvRect[1])*r/SEG));
     }
     for (let r = 0; r < SEG; r++) for (let q = 0; q < SEG; q++) {
@@ -58,14 +57,14 @@ export function createRelief(tiles, {opacity=1}={}) { // tiles: [{face,order,ix,
     return { ctr, vao, buffers:[pb,ub,ib], tex: t.texture, count: idx.length };
   }
   function relief(gl, cam, scale, dpr) {
-    lastGl = gl;
+    lastGl = gl; bodyKey = cam.body.key;
     if (!prog) {
       prog = gl.createProgram();
       [VS, FS].forEach((src, i) => { const s = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER);
         gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); gl.deleteShader(s); });
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error("relief: " + gl.getProgramInfoLog(prog));
-      uni = {}; for (const n of ["rot","core","off","k","size","tex","opacity"]) uni[n] = gl.getUniformLocation(prog, "u_" + n);
+      uni = {}; for (const n of ["rot","core","off","k","r","size","tex","opacity"]) uni[n] = gl.getUniformLocation(prog, "u_" + n);
     }
     const wantedKeys = new Set(current.map(keyOfTile));
     for (const [k, b] of [...cache]) if (!wantedKeys.has(k)) {
@@ -74,20 +73,23 @@ export function createRelief(tiles, {opacity=1}={}) { // tiles: [{face,order,ix,
     }
     const built = current.map(t => {
       const k = keyOfTile(t);
-      if (!cache.has(k)) cache.set(k, buildOne(gl, t)); else reuses++;
+      if (!cache.has(k)) cache.set(k, buildOne(gl, t, cam.body)); else reuses++;
       return cache.get(k);
     });
     const { east: e, north: n, up: u } = cam;
     gl.useProgram(prog);
     gl.uniformMatrix3fv(uni.rot, false, [e[0],n[0],u[0], e[1],n[1],u[1], e[2],n[2],u[2]]);
     gl.uniform3fv(uni.core, toView(cam, [0,0,0]));
-    gl.uniform1f(uni.k, cam.f * dpr);
+    gl.uniform1f(uni.k, cam.f * dpr); gl.uniform1f(uni.r, cam.body.a);
     gl.uniform2f(uni.size, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.uniform1i(uni.tex, 0); gl.uniform1f(uni.opacity, relief.opacity);
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.enable(gl.STENCIL_TEST);
-    gl.stencilFunc(gl.NOTEQUAL, 0, 255); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    // Earth: inside the land stencil. Another body: the whole disc.
+    if (cam.body.earth) {
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.NOTEQUAL, 0, 255); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    } else gl.disable(gl.STENCIL_TEST);
     // Draw in scheduler order: stale underlay first, wanted over it.
     for (const b of built) {
       gl.uniform3fv(uni.off, toView(cam, b.ctr));

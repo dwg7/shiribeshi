@@ -82,7 +82,7 @@ const GRID_FETCH_CONCURRENCY = 4;
 // every cached texture need 5/4 the texture bytes.
 const GRID_TO_TEXTURE_BYTE_RATIO = 5 / 4;
 
-export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
+export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim', tintStops = null,
     // Default grid cap derives from the texture cap (64 MiB texture
     // -> 80 MiB grid, ~57 grids for ~57 textures at halo ~15) so the
     // pair stays matched if the texture cap is retuned. These two
@@ -197,7 +197,7 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
   function request(tiles) { wanted.clear(); prefetchWanted.clear(); // new view replaces wanted set; shown old tiles stay while pending (pan/zoom no blank)
     for (const t of tiles) {
       if ((t.face ?? 1) !== 1) continue;   // face 1 only for now; skip that tile
-      const bucket = radiusForScale(t.scaleDenominator, t.order).bucket;
+      const bucket = radiusForScale(t.scaleDenominator, t.order, driver.body?.authalicR).bucket;
       const req = { ...t, face: 1, bucket, mode };
       (req.prefetch ? prefetchWanted : wanted).set(tileId(req), req); requests++; requestedOrders[req.order]=(requestedOrders[req.order]||0)+1;
       const keyPrefix = `${mode}/` + reliefKey(req, bucket, '');
@@ -252,7 +252,7 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
       const tk = `${req.mode}/` + reliefKey(req, req.bucket, grid.neighbourMask);
       let entry = textures.get(tk);
       if (!entry) {
-        const t = req.mode === 'tint' ? tintTexture(gl, grid) : reliefTexture(gl, grid);
+        const t = req.mode === 'tint' ? tintTexture(gl, grid, tintStops) : reliefTexture(gl, grid);
         if (req.mode === 'tint') { tintCalls++; lastTint = t.tint; }
         lastGlError = t.glError; stateDiffs = t.stateDiffs;
         entry = { face: 1, order: req.order, ix: req.ix, iy: req.iy,

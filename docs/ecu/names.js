@@ -1,7 +1,7 @@
 // The names on the map: points of the yozora plane `label`. CC0-1.0.
 // They lie level on a canvas of their own over the globe: a cell is turned on the screen, and it would cut them at its edge.
 
-import { ecef, faceToLonLat } from "./hpx.js";
+import { EARTH, ecef, faceToLonLat } from "./hpx.js";
 import { toScreen } from "./view.js";
 
 /** Of names that touch, keep the higher rank; of the same rank, the one that is on the map already, then the first.
@@ -17,12 +17,12 @@ export function choose(list, before, size) {
 }
 
 /** The names of a tile that lie in this cell. A coarse tile is under many cells, so ask each cell for its own. */
-export function namesIn(tile, cell) {
+export function namesIn(tile, cell, body = EARTH) {
 	const n = 2 ** (cell.order - tile.order), s = 2 ** tile.order, out = [];
 	for (const [rank, list] of tile.features.label ?? []) for (const f of list) {
 		const [x, y] = f.parts[0];
 		if (n > 1 && (Math.floor((tile.ix + x) * n) !== cell.ix || Math.floor((tile.iy + y) * n) !== cell.iy)) continue;
-		f.at ??= ecef(...faceToLonLat(cell.face, (tile.ix + x) / s, (tile.iy + y) / s));
+		f.at = ecef(...faceToLonLat(cell.face, (tile.ix + x) / s, (tile.iy + y) / s, body), 0, body);
 		f.rank = rank;
 		out.push(f);
 	}

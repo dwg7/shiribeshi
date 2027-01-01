@@ -34,7 +34,7 @@ export const EST_TEXTURE_BYTES = 1_300_000;
 
 export function relief({ canvas, gl = canvas?.getContext('webgl2',
       { antialias: true, alpha: false, depth: false, stencil: true }),
-    driver, density = 0, opacity = 1, mode = 'rrim',
+    driver, density = 0, opacity = 1, mode = 'rrim', tintStops = null,
     budgetMs = 8, gridByteLimit, textureByteLimit = TEXTURE_BYTE_LIMIT,
     tilesForView, attribution } = {}) {
   if (!gl) throw new Error('relief: give canvas or gl (the WebGL2 context ecu draws with)');
@@ -43,12 +43,12 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
     'Red Relief Image Map method by Tatsuro Chiba, Asia Air Survey (own implementation); ' +
     'hypsometric tint scheme from dwg7/yotei (CC0)']
     .filter(Boolean).join('; ');
-  const scheduler = createReliefScheduler({ gl, driver, budgetMs, mode, attribution,
+  const scheduler = createReliefScheduler({ gl, driver, budgetMs, mode, tintStops, attribution,
     ...(gridByteLimit ? { gridByteLimit } : {}),
     textureByteLimit });
   const hatch = createRelief([]); hatch.opacity = opacity;
-  const zoom = createZoomController({ density,
-    minOrder: Math.max(5, driver.minOrder ?? 5), maxOrder: driver.maxOrder ?? 13 });
+  const zoom = createZoomController({ density, authalicR: driver.body?.authalicR,
+    minOrder: driver.minOrder ?? 5, maxOrder: driver.maxOrder ?? 13 });
   let pumping = null, frames = 0, pumps = 0, errors = [], lastViewKey = '';
   let capWarning = null, skippedNonFace1 = 0, prevCentroid = null;
   const skippedThisFrame = new Set();
@@ -100,7 +100,7 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
         let order = sel.order;
         tiles = tilesFromCells(on?.length ? on : cells, scale, order);
         const wantedTiles = tiles.length;
-        while (tiles.length > maxTiles && order > 5) {
+        while (tiles.length > maxTiles && order > (driver.minOrder ?? 5)) {
           order--;
           tiles = tilesFromCells(on?.length ? on : cells, scale, order);
         }
@@ -136,7 +136,7 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
               textureByteLimit, capped: order !== sel.order }
           : null;
       }
-      const key = tiles.map(t => `${t.order}/${t.ix}/${t.iy}/b${radiusForScale(scale, t.order).bucket}`).sort().join(',') + '@' + scheduler.mode;
+      const key = tiles.map(t => `${t.order}/${t.ix}/${t.iy}/b${radiusForScale(scale, t.order, driver.body?.authalicR).bucket}`).sort().join(',') + '@' + scheduler.mode;
       if (key !== lastViewKey) { lastViewKey = key; scheduler.request(tiles); }
     } catch (e) { if (errors.length < 20) errors.push(String(e.message || e)); }
     const cur = scheduler.currentTiles();
@@ -155,7 +155,8 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
   const onLost = () => { hatch.invalidate(); disposeReliefRenderer(gl); };
   canvas?.addEventListener?.('webglcontextlost', onLost);
   return {
-    name: 'relief',
+    name: 'relief', body: driver.body, center: driver.center,
+    minOrder: driver.minOrder, maxOrder: driver.maxOrder,
     draw: (gl2, cam, scale, dpr) => hatch(gl2, cam, scale, dpr),
     get shown() { return scheduler.shownCount; },
     ready: driver.ready ?? Promise.resolve(),

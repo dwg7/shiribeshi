@@ -19,10 +19,10 @@ export async function elevationGrid(driver, {face=1, order, ix, iy, scaleDenomin
     driver.tile(face, order, ix, iy, scaleDenominator),
     tileNeighbours(driver, face, order, ix, iy, scaleDenominator)]);
 
-  const sel = radiusForScale(scaleDenominator, order);
+  const R = driver.body?.authalicR, sel = radiusForScale(scaleDenominator, order, R);
   const radiusSamples = sel.radiusSamples;
-  const radiusM = radiusSamples * sampleMetres(order);
-  const dual = diagonalJacobians(face, order, ix, iy);
+  const radiusM = radiusSamples * sampleMetres(order, R);
+  const dual = diagonalJacobians(face, order, ix, iy, R);
   const jacobians = dual ? [dual.equatorial, dual.polar] : [tile.jacobian];
   const halo = Math.max(...jacobians.map(J => haloWidth(radiusM, J)));
   const win = assembleHalo({face, ix, iy, data: tile.heights, valid: tile.valid}, neighbours, halo);

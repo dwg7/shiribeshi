@@ -1,9 +1,9 @@
 // Reads one .equat file over HTTP Range. CC0-1.0.
 // A plain JavaScript port of @equat/core and @equat/reader (hfu/equat, commit d6a4d40, CC0-1.0),
-// cut down to what ecu needs: one URL, vector, MLT, authalic, the Earth.
+// cut down to what ecu needs: one URL, vector, MLT, authalic, one body.
 // Format: https://github.com/hfu/equat/blob/main/documents/SPEC.md
 
-import { interleave } from "./hpx.js";
+import { bodyOf, interleave } from "./hpx.js";
 import { PLANES } from "./yozora.js";
 
 const HEAD = 16384, GZIP = 2, MLT = 6;
@@ -56,6 +56,8 @@ export class Equat {
 		for (const z of [this.zip, this.tileZip]) if (z > GZIP) fail("this file uses brotli or zstd. ecu reads gzip only.");
 		if (u64(32) > META_CAP) fail(`the metadata claims ${u64(32)} bytes. ecu reads at most ${META_CAP}.`);
 		const meta = u64(32) ? JSON.parse(new TextDecoder().decode(await unzip(await this.#range(u64(24), u64(32)), this.zip, META_CAP))) : {};
+		this.body = bodyOf(meta.ellipsoid);
+		if (!this.body) fail(`the ellipsoid "${meta.ellipsoid}" is not one ecu knows.`);
 		if (meta.kind !== undefined) {
 			// a module bundle: the catalog names its kind, the page's table says what loads for it.
 			// Nothing in the metadata is an instruction; in particular no URL in it is ever imported.
@@ -64,8 +66,7 @@ export class Equat {
 			this.attribution = String(meta.attribution ?? meta.source ?? "");
 			return;
 		}
-		if (meta.lat !== "authalic") fail(`this bundle is on the ${meta.lat ?? "geodetic"} latitude, so it would be drawn up to 14 km off. ecu draws authalic bundles only. Bake it again on the authalic latitude.`);
-		if (!["WGS84", "GRS80"].includes(String(meta.ellipsoid ?? "WGS84").toUpperCase())) fail(`the ellipsoid "${meta.ellipsoid}" is not WGS84 or GRS80.`);
+		if (meta.lat !== "authalic") fail(`this bundle is on the ${meta.lat ?? "geodetic"} latitude, so it would be drawn ${this.body.earth ? "up to 14 km" : "in the wrong place"} off. ecu draws authalic bundles only. Bake it again on the authalic latitude.`);
 		if (b[0x63] !== MLT) fail(`the tiles are ${b[0x63] === 1 ? "MVT" : "not MLT"}. ecu reads MLT only. Bake the bundle again as MLT.`);
 		const layers = meta.layers ?? meta.vector_layers?.map((l) => l.id);
 		if (!any && layers && !layers.some((l) => PLANES.includes(l))) fail(`the layers (${layers.slice(0, 3).join(", ")}, …) are not in the yozora schema.`);

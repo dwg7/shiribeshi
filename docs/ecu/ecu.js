@@ -6,6 +6,7 @@
 //   map.view, map.go({ scale, center }), map.stats, map.on("settle", fn), map.close()
 
 import { Equat } from "./equat.js";
+import { EARTH } from "./hpx.js";
 import { Globe } from "./globe.js";
 import { covers, decode } from "./cell.js";
 import { dial } from "./dial.js";
@@ -41,15 +42,25 @@ export class Ecu {
 			opened = await Promise.all(given.map((g, i) => slots[i] ?? Equat.open(g.url, !!options.yozora, options.autoload)));
 		} catch (e) { for (const s of slots) s?.close(); throw e; }
 		const files = opened.filter((f) => f && !f.kind && !f.autoload);
-		if (!files.length) {
+		// One map, one body, named by the required bundles (interfaces.md).
+		const bodies = [...new Set(opened.filter((f) => f?.body).map((f) => f.body.key))];
+		const givenModules = [options.modules ?? []].flat();
+		for (const m of givenModules) if (m?.body && !bodies.includes(m.body.key)) bodies.push(m.body.key);
+		if (bodies.length > 1) {
+			for (const s of slots) s?.close();
+			throw new Error(`ecu: these bundles are not one body (${bodies.join(", ")}).`);
+		}
+		const body = opened.find((f) => f?.body)?.body ?? givenModules.find((m) => m?.body)?.body ?? EARTH;
+		if (!files.length && body.earth) {
 			for (const s of slots) s?.close();
 			throw new Error("ecu: no vector .equat file was given. A module bundle needs a vector bundle under it, declared as a required bundle.");
 		}
 		const stubs = opened.map((f, i) => slots[i] ?? (f.kind ? autoloadStub(options.autoload[f.kind], f, canvas) : null)).filter(Boolean);
+		for (const stub of stubs) stub.body = body;
 		let map;
 		const again = () => map?.go({});
 		try {
-			map = new Ecu(canvas, files, { ...options, modules: [...[options.modules ?? []].flat(), ...stubs] },
+			map = new Ecu(canvas, files, { ...options, body, modules: [...givenModules, ...stubs] },
 				await (options.renderer?.(canvas, again) ?? new Globe(canvas, again)));
 		} catch (e) { for (const stub of stubs) stub.close(); throw e; }
 		for (const stub of stubs) stub.start();   // after the map exists: the first picture does not wait
@@ -67,9 +78,13 @@ export class Ecu {
 	#down = new Map(); #glide = null;   // the fingers on the map; the way left after a flick
 	#on = {}; #off = new AbortController();
 
-	constructor(canvas, files, { scale = 25000, center = files.at(-1)?.center, yozora, style = nightsky, modules = [] }, globe) {
-		this.canvas = canvas; this.files = files; this.yozora = yozora;
-		this.range = scaleRange(Math.min(...files.map((f) => f.minOrder)), Math.max(...files.map((f) => f.maxOrder)));
+	constructor(canvas, files, { scale = 25000, center, yozora, style = nightsky, modules = [], body = EARTH }, globe) {
+		this.canvas = canvas; this.files = files; this.yozora = yozora; this.body = body;
+		const orders = [...files, ...modules].filter((f) => f?.minOrder !== undefined);
+		this.range = orders.length
+			? scaleRange(Math.min(...orders.map((f) => f.minOrder)), Math.max(...orders.map((f) => f.maxOrder)), body)
+			: scaleRange(0, 13, body);
+		center ??= files.at(-1)?.center ?? modules.find((m) => m?.center)?.center ?? [0, 0];
 		this.modules = [modules].flat();
 		for (const m of this.modules) {
 			if (!m || typeof m !== "object") throw new Error("ecu: a module is an object (documents/notes/interfaces.md).");
@@ -88,7 +103,7 @@ export class Ecu {
 	/** The colours. They may change at any time: nothing is read or decoded again */
 	get style() { return this.#style; }
 	set style(colors) {
-		this.#style = style(colors);
+		this.#style = style(colors, this.body);
 		this.note.style.color = colors.note; this.note.style.setProperty("--ecu", colors.ground);
 		this.#draw();
 	}
@@ -143,7 +158,7 @@ export class Ecu {
 		if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
 		const now = performance.now();
 		if (this.#glide) this.#slide(now);
-		const { scale } = this.at, cam = camera(this.at, w, h), order = orderFor(scale), cells = select(cam, order, MARGIN), on = cells.filter((c) => c.on);
+		const { scale } = this.at, cam = camera(this.at, w, h, this.body), order = orderFor(scale, this.body), cells = select(cam, order, MARGIN), on = cells.filter((c) => c.on);
 		this.#count++; this.#visible = on;
 
 		for (const c of cells) {
@@ -156,7 +171,7 @@ export class Ecu {
 		const ready = (s) => s?.done && s.tiles.every((t) => {
 			if (!t || this.globe.has(t)) return true;
 			if (added && performance.now() - now > BUDGET) return false;
-			this.globe.add(t); added++;
+			this.globe.add(t, this.body); added++;
 			return true;
 		});
 		const here = cells.map((c) => this.#cells.get(c.key)).filter(ready), done = here.length === cells.length;
@@ -175,7 +190,7 @@ export class Ecu {
 		this.#drawn = tiles;
 		if (done) this.#shown = tiles; else if (!this.#loading) this.#draw();
 		// at a new order the old names stay until the new picture is complete, like the picture itself
-		if (done || order === this.#names.order) this.#names = { order, list: cells.flatMap((c) => (this.#cells.get(c.key)?.tiles ?? []).flatMap((t) => (t ? namesIn(t, c) : [])).reverse()) };
+		if (done || order === this.#names.order) this.#names = { order, list: cells.flatMap((c) => (this.#cells.get(c.key)?.tiles ?? []).flatMap((t) => (t ? namesIn(t, c, this.body) : [])).reverse()) };
 		this.names(cam, scale, dpr, this.#names.list, zooming, this.#style);
 
 		// the sources: a new one at once, an old one goes when the new picture is complete
@@ -289,8 +304,8 @@ export class Ecu {
 
 	/** Move the ground under px (x0, y0) to px (x1, y1), and multiply the scale by f */
 	#drag(x0, y0, x1, y1, f = 1) {
-		const { clientWidth: w, clientHeight: h } = this.canvas, a = pick(camera(this.at, w, h), x0, y0), scale = this.#clamp(this.at.scale * f);
-		const b = pick(camera({ ...this.at, scale }, w, h), x1, y1);
+		const { clientWidth: w, clientHeight: h } = this.canvas, a = pick(camera(this.at, w, h, this.body), x0, y0), scale = this.#clamp(this.at.scale * f);
+		const b = pick(camera({ ...this.at, scale }, w, h, this.body), x1, y1);
 		this.go({ scale, center: a && b ? [this.at.lon + wrap(a[0] - b[0]), this.at.lat + a[1] - b[1]] : undefined });
 	}
 	/** One frame of a glide: fast first, then slower, and at the end nothing runs */
@@ -404,6 +419,10 @@ export function lazyStub(url, options, canvas) {
 	};
 	file.ready.then((f) => {
 		if (closed) return;
+		if (stub.body && f.body && f.body.key !== stub.body.key) {
+			stub.error = new Error(`ecu: the lazy bundle "${f.name}" is ${f.body.name}, and this map is ${stub.body.name}. The bundle is dropped.`);
+			return;
+		}
 		if (!f.kind) {
 			stub.error = new Error(`ecu: the lazy bundle "${f.name}" turned out to be a vector bundle. Declare it as a required bundle (a plain URL), not { lazy: true }.`);
 			return;

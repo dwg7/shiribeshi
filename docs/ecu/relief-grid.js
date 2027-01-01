@@ -27,9 +27,9 @@ function checkFace(face) {
   if (!Number.isInteger(face) || face < 0 || face > 11)
     throw new Error(`face ${face} out of range`);
 }
-export function sampleMetres(order) {
+export function sampleMetres(order, R = AUTHALIC_R) {
   checkOrder(order);
-  return AUTHALIC_R * Math.sqrt(Math.PI / 3) / (TILE * 2 ** order);
+  return R * Math.sqrt(Math.PI / 3) / (TILE * 2 ** order);
 }
 
 // Face (x,y) in [0,1]^2 -> {lon, lat} radians, authalic latitude.
@@ -59,7 +59,7 @@ export function faceToLonLat(face, x, y) {
 // Returns [[dE/dix, dE/diy],[dN/dix, dN/diy]] (columns = ix, iy steps,
 // iy increasing with y). Analytic derivatives of faceToLonLat,
 // branch selected by jr exactly as there.
-export function jacobianAt(face, x, y, order) {
+export function jacobianAt(face, x, y, order, R = AUTHALIC_R) {
   checkFace(face); checkOrder(order);
   if (!(x >= 0 && x <= 1)) throw new Error(`x ${x} out of range`);
   if (!(y >= 0 && y <= 1)) throw new Error(`y ${y} out of range`);
@@ -86,20 +86,20 @@ export function jacobianAt(face, x, y, order) {
   }
   const { lat } = faceToLonLat(face, x, y);
   const cosb = Math.cos(lat);
-  const dE = (dlon) => AUTHALIC_R * cosb * dlon / Ns;
-  const dN = AUTHALIC_R * dzDs / cosb / Ns;   // same for ix and iy
+  const dE = (dlon) => R * cosb * dlon / Ns;
+  const dN = R * dzDs / cosb / Ns;   // same for ix and iy
   return [[dE(dlonDx), dE(dlonDy)], [dN, dN]];
 }
 
 // Jacobian at tile centre. tileIx/tileIy: tile indices within the face,
 // iy increasing with y (yotei row direction).
-export function tileJacobian(face, order, tileIx, tileIy) {
+export function tileJacobian(face, order, tileIx, tileIy, R = AUTHALIC_R) {
   checkFace(face); checkOrder(order);
   const across = 2 ** order;
   if (!Number.isInteger(tileIx) || tileIx < 0 || tileIx >= across ||
       !Number.isInteger(tileIy) || tileIy < 0 || tileIy >= across)
     throw new Error(`tile ${tileIx},${tileIy} out of range for order ${order}`);
-  return jacobianAt(face, (tileIx + 0.5) / across, (tileIy + 0.5) / across, order);
+  return jacobianAt(face, (tileIx + 0.5) / across, (tileIy + 0.5) / across, order, R);
 }
 
 export function invert2(J) {
@@ -108,12 +108,12 @@ export function invert2(J) {
 }
 
 // Radius from scale denominator, sqrt(2) buckets, floor of 6 samples.
-export function radiusForScale(scaleDenominator, order) {
+export function radiusForScale(scaleDenominator, order, R = AUTHALIC_R) {
   checkOrder(order);
   if (!(scaleDenominator > 0) || !Number.isFinite(scaleDenominator))
     throw new Error(`scale denominator ${scaleDenominator} invalid`);
   const rawM = SCREEN_RADIUS_PX * MM_PER_CSS_PX / 1000 * scaleDenominator;
-  const sM = sampleMetres(order);
+  const sM = sampleMetres(order, R);
   const rawSamples = rawM / sM;
   let bucket = Math.floor(2 * Math.log2(rawSamples / SCREEN_RADIUS_PX));
   let samples = SCREEN_RADIUS_PX * 2 ** (bucket / 2);
@@ -202,12 +202,12 @@ export function assembleHalo(tile, neighbours, h) {
 // ix+iy = 2^order-1. Those tiles carry two Jacobians, one at each
 // triangle centroid; per pixel, choose by side of the diagonal.
 // Returns null for ordinary tiles.
-export function diagonalJacobians(face, order, tileIx, tileIy) {
+export function diagonalJacobians(face, order, tileIx, tileIy, R = AUTHALIC_R) {
   checkFace(face); checkOrder(order);
   const n = 2 ** order;
   if (face !== 1 || tileIx + tileIy !== n - 1) return null;
   return {
-    equatorial: jacobianAt(face, (tileIx + 1/3) / n, (tileIy + 1/3) / n, order),
-    polar: jacobianAt(face, (tileIx + 2/3) / n, (tileIy + 2/3) / n, order),
+    equatorial: jacobianAt(face, (tileIx + 1/3) / n, (tileIy + 1/3) / n, order, R),
+    polar: jacobianAt(face, (tileIx + 2/3) / n, (tileIy + 2/3) / n, order, R),
   };
 }

@@ -9,7 +9,7 @@
 // Texture orientation matches redequal's output as consumed by
 // relief-hatch.js: v = 1 - halo/size is grid row `halo` (smallest iy
 // side), so uploaded row j holds grid row size-1-j.
-import { yoteiColour, waterAlpha } from "./tint.js";
+import { stopsColour, yoteiColour, waterAlpha } from "./tint.js";
 
 // Palette LUT built once from yoteiColour (exact at grid points):
 // 0.002 m steps across the water band (-10..10 m), 0.5 m above.
@@ -17,6 +17,16 @@ import { yoteiColour, waterAlpha } from "./tint.js";
 // Chromium; the LUT keeps a tile well inside a frame budget.
 // Max channel deviation vs yoteiColour is checked in README/verify.
 let lutLow = null, lutHigh = null;
+const stopsLuts = new WeakMap();   // page stops -> {lo, hi, lut} over the stops' height range
+function stopsLut(stops) {
+  let e = stopsLuts.get(stops);
+  if (!e) {
+    const lo = stops[0][0], hi = stops.at(-1)[0], n = 8192, lut = new Uint8Array(n * 3);
+    for (let i = 0; i < n; i++) lut.set(stopsColour(stops, lo + (hi - lo) * i / (n - 1)), i * 3);
+    stopsLuts.set(stops, e = { lo, hi, lut });
+  }
+  return e;
+}
 function buildLuts() {
   lutLow = new Uint8Array(10001 * 3);  // -10..10 m, 0.002 m
   for (let i = 0; i <= 10000; i++)
@@ -35,9 +45,9 @@ function lutColour(h, out, o) {
   }
 }
 
-export function tintTexture(gl, grid) {
+export function tintTexture(gl, grid, stops = null) {
   const { size, halo } = grid;
-  if (!lutLow) buildLuts();
+  if (stops) var sl = stopsLut(stops); else if (!lutLow) buildLuts();
   const t0 = performance.now();
   const pixels = new Uint8Array(size * size * 4);
   let mn = Infinity, mx = -Infinity, sum = 0, waterPx = 0, validPx = 0;
@@ -48,7 +58,9 @@ export function tintTexture(gl, grid) {
       const i = srcRow + x, o = (dstRow + x) * 4;
       if (!grid.mask[i]) continue; // alpha 0, rgb 0
       const h = grid.elev[i];
-      lutColour(h, pixels, o);
+      if (sl) { const i = Math.max(0, Math.min(8191, Math.round((h - sl.lo) / (sl.hi - sl.lo) * 8191))) * 3;
+        pixels[o] = sl.lut[i]; pixels[o + 1] = sl.lut[i + 1]; pixels[o + 2] = sl.lut[i + 2]; }
+      else lutColour(h, pixels, o);
       pixels[o + 3] = 255;
       if (centreRow && x >= halo && x < halo + 512) {
         validPx++; sum += h;
