@@ -217,12 +217,17 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
     }
     // Drop queued jobs no longer wanted (old bucket/order/mode),
     // so current high-order tiles are not stuck behind stale work.
+    // A kept job takes the latest wanted/prefetch standing: a
+    // margin tile queued as prefetch and then panned into view
+    // must become visible work, or pending stays 0, pump never
+    // starts, and the neighbour cell never loads (iPhone report
+    // 2027-01-01). The reverse demotes it out of pending.
     for (let i = queue.length - 1; i >= 0; i--) {
       const q = queue[i], w = wanted.get(tileId(q)) ?? prefetchWanted.get(tileId(q));
       if (!w || w.bucket !== q.bucket || w.mode !== q.mode) {
         queued.delete(`${q.mode}/` + reliefKey(q, q.bucket));
         queue.splice(i, 1); droppedStaleJobs++;
-      }
+      } else q.prefetch = !!w.prefetch;
     }
     queue.sort((a, b) => (a.prefetch ? 1 : 0) - (b.prefetch ? 1 : 0)); // stable: visible (leading-edge first) before prefetch
     if (!queue.length) for (const id of [...shown.keys()])
