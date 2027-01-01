@@ -1,11 +1,62 @@
-# shiribeshi
+# yotei (shiribeshi)
 
-HEALPix (EqualTiles) × Red Relief Image Map (RRIM), on an ecu base map.
-A front page and a fullscreen web map, in the shape of dorayaki.
-shiribeshi is data and site, conceptually one with Yotei; the map
-library and the relief module live in dwg7/ecu.
+shiribeshi is a rendering of the yotei product, and part of Yotei.
+The site title is kept short; the explanation lives here.
 
-- `docs/index.html` — front page: explanation, credits, caveats.
+A web map of Hokkaido drawn on the ellipsoid itself — EqualTiles
+(HEALPix, authalic latitude) tiles, a scale denominator instead of
+a zoom level, and terrain relief painted over the land: the Red
+Relief Image Map, or a hypsometric tint, at the flip of a switch.
+HEALPix (EqualTiles) × Red Relief Image Map (RRIM), on an ecu base
+map. A front page and a fullscreen web map, in the shape of
+dorayaki. shiribeshi is data and site, conceptually one with
+Yotei; the map library and the relief module live in dwg7/ecu.
+
+## What is being combined
+
+**EqualTiles / HEALPix.** The base map is an `.equat` bundle of
+EqualTiles cells on the authalic sphere, drawn by ecu in WebGL2
+directly on the ellipsoid — no Mercator, no latitude tax. The view
+is addressed by scale denominator (1:89,000 means what it says, at
+any latitude), and the relief order follows the scale, with an
+*order density* parameter (−1…+1) to trade sample density against
+load.
+
+**Red Relief.** The Red Relief Image Map method — slope in red
+saturation, ridge/valley openness in brightness — was devised by
+Tatsuro Chiba of Asia Air Survey. This is an independent
+implementation, metric-corrected in HEALPix face space: gradients
+and openness rays go through the inverse Jacobian of the face, so
+a metre is a metre in every direction. The alternative relief is
+a hypsometric tint in the dwg7/yotei colour scheme (CC0): pale
+lowland greens rising to warm heights and a white summit.
+
+**One hatch, two reliefs.** Both reliefs are textures rendered
+once per elevation tile and drawn exactly once per frame, inside
+the land stencil, under roads, buildings and names. Toggling
+keeps the old relief on screen until the new one is ready — no
+blank, no flicker.
+
+## Data, read by Range
+
+Elevation is `hokkaido.equat` from the yotei project
+(https://dwg7.unopengis.org/yotei/): 9,057,215,033 bytes,
+EqualTiles A, orders 0–13, hpxd v2, hosted on Source Cooperative.
+The browser never downloads it whole — it Range-reads the header,
+the directories, and only the elevation tiles on screen (plus
+their halo neighbours and ancestors, which the parent-diff hpxd
+encoding needs). A first view costs a few megabytes, not nine
+gigabytes. The vector base map is the `osm-world-1.equat` bundle
+from dwg7/mix, in the yozora schema with the nightsky style.
+
+Coverage is the DEM's coverage: Hokkaido, face 1 of the HEALPix
+sphere. Outside it the map still draws, without relief.
+
+Status: published as dwg7/shiribeshi, part of Yotei. Survey Act
+approval pending for the GSI DEM use (applied for); files may
+change or be withdrawn.
+
+- `docs/index.html` — front page: title, map links, credits.
 - `docs/map.html` — fullscreen ecu map with hypsometric tint / RRIM
   toggle and an order-density parameter. Elevation is read by HTTP
   Range from `hokkaido.equat` (EqualTiles A, orders 0–13, hpxd v2,
