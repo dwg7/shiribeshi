@@ -2,8 +2,9 @@
 
 Everything in this directory except this file is an unmodified copy of
 `docs/ecu/` from dwg7/ecu main at commit
-`1f1e178` (2027-01-01; other bodies, the Moon first, merged in
-dwg7/ecu PR #29, on top of the pan prefetch-promotion fix in
+`86f1fc3` (2027-01-01; relief crosses face edges, merged in
+dwg7/ecu PR #30, on top of other bodies, the Moon first, in
+PR #29, the pan prefetch-promotion fix in
 PR #28, lazy bundles in PR #27, autoload by kind in PR #26 and
 the hatch and relief module in PR #25).
 

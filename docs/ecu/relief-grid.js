@@ -194,20 +194,22 @@ export function assembleHalo(tile, neighbours, h) {
   return { data, missing, size, halo: h };
 }
 
-// Throw if the tile sits on a face edge and halo would cross it.
-
-// 41.8N diagonal (Fujimura, 2026-12-29): no tolerance, no smoothing.
-// The line is the face-1 diagonal x+y=1 (authalic latitude 41.81N,
-// map latitude ~41.94N), corner to corner only through tiles with
-// ix+iy = 2^order-1. Those tiles carry two Jacobians, one at each
-// triangle centroid; per pixel, choose by side of the diagonal.
+// Face diagonal (Fujimura, 2026-12-29): no tolerance, no smoothing.
+// On a polar face the jr branch boundary is x+y=1 (face 1: authalic
+// latitude 41.81N, map latitude ~41.94N), corner to corner only
+// through tiles with ix+iy = 2^order-1. Those tiles carry two
+// Jacobians, one at each triangle centroid; per pixel, choose by
+// side of the diagonal. low is the x+y<1 side, high the x+y>1 side:
+// on a north polar face low is equatorial and high polar, on a
+// south polar face the reverse. Equatorial faces have no diagonal.
 // Returns null for ordinary tiles.
 export function diagonalJacobians(face, order, tileIx, tileIy, R = AUTHALIC_R) {
   checkFace(face); checkOrder(order);
   const n = 2 ** order;
-  if (face !== 1 || tileIx + tileIy !== n - 1) return null;
-  return {
-    equatorial: jacobianAt(face, (tileIx + 1/3) / n, (tileIy + 1/3) / n, order, R),
-    polar: jacobianAt(face, (tileIx + 2/3) / n, (tileIy + 2/3) / n, order, R),
-  };
+  if ((face >= 4 && face < 8) || tileIx + tileIy !== n - 1) return null;
+  const low = jacobianAt(face, (tileIx + 1/3) / n, (tileIy + 1/3) / n, order, R);
+  const high = jacobianAt(face, (tileIx + 2/3) / n, (tileIy + 2/3) / n, order, R);
+  return face < 4
+    ? { low, high, equatorial: low, polar: high }
+    : { low, high, equatorial: high, polar: low };
 }

@@ -13,8 +13,8 @@
 // its halo-grid cache. The elevation side knows no GPU and returns a
 // haloed grid; textures are baked here, once per tile, never per frame.
 // Strength is overlay opacity; the shading constants do not change.
-// Face 1 only for now: other faces are skipped and counted in stats,
-// the map does not crash. Documents: documents/notes/elevation.md.
+// All 12 faces: a tile on a face edge takes its halo across the
+// edge (relief-face.js). Documents: documents/notes/elevation.md.
 import { createRelief } from "./relief-draw.js";
 import { disposeReliefRenderer } from "./relief-texture.js";
 import { createReliefScheduler } from "./relief-scheduler.js";
@@ -50,25 +50,23 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
   const zoom = createZoomController({ density, authalicR: driver.body?.authalicR,
     minOrder: driver.minOrder ?? 5, maxOrder: driver.maxOrder ?? 13 });
   let pumping = null, frames = 0, pumps = 0, errors = [], lastViewKey = '';
-  let capWarning = null, skippedNonFace1 = 0, prevCentroid = null;
-  const skippedThisFrame = new Set();
+  let capWarning = null, prevCentroid = null;
   const frameLog = [];
   const maxTiles = Math.max(1, Math.floor(textureByteLimit / EST_TEXTURE_BYTES));
 
   function tilesFromCells(cells, scale, order) {
     const out = new Map();
     for (const c of cells) {
-      if (c.face !== 1) { skippedThisFrame.add(c.face+'/'+order+'/'+c.ix+'/'+c.iy); continue; }
       if (order <= c.order) {
         const k = 2 ** (c.order - order);
         const ix = Math.floor(c.ix / k), iy = Math.floor(c.iy / k);
-        out.set(`${order}/${ix}/${iy}`, { face: 1, order, ix, iy, scaleDenominator: scale });
+        out.set(`${c.face}/${order}/${ix}/${iy}`, { face: c.face, order, ix, iy, scaleDenominator: scale });
       } else {
         let k = 2 ** (order - c.order), o = order;
         if (k > 4) { k = 4; o = c.order + 2; } // a coarser relief tile covers foreground/background instead of a gap
         for (let dy = 0; dy < k; dy++) for (let dx = 0; dx < k; dx++) {
           const ix = c.ix * k + dx, iy = c.iy * k + dy;
-          out.set(`${o}/${ix}/${iy}`, { face: 1, order: o, ix, iy, scaleDenominator: scale });
+          out.set(`${c.face}/${o}/${ix}/${iy}`, { face: c.face, order: o, ix, iy, scaleDenominator: scale });
         }
       }
     }
@@ -79,7 +77,6 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
   // draw is hatch function for globe; ecu schedules another frame
   // while pending, and settle waits for pending==0.
   function frame({ scale, cells, on }) {
-    skippedThisFrame.clear();
     frames++;
     const sel = zoom.update(scale);
     let tiles;
@@ -109,9 +106,9 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
         // newly revealed strip is already rendered (real-device flicker
         // was only there). Visible tiles stay first in the queue.
         if (cells?.length && on?.length) {
-          const vis = new Set(tiles.map(t => `${t.order}/${t.ix}/${t.iy}`));
+          const vis = new Set(tiles.map(t => `${t.face}/${t.order}/${t.ix}/${t.iy}`));
           for (const t of tilesFromCells(cells, scale, order))
-            if (!vis.has(`${t.order}/${t.ix}/${t.iy}`)) tiles.push({ ...t, prefetch: true });
+            if (!vis.has(`${t.face}/${t.order}/${t.ix}/${t.iy}`)) tiles.push({ ...t, prefetch: true });
         }
         // Leading-edge first: sort visible tiles by projection on the
         // pan direction (centroid shift since last request), so the
@@ -136,12 +133,11 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
               textureByteLimit, capped: order !== sel.order }
           : null;
       }
-      const key = tiles.map(t => `${t.order}/${t.ix}/${t.iy}/b${radiusForScale(scale, t.order, driver.body?.authalicR).bucket}`).sort().join(',') + '@' + scheduler.mode;
+      const key = tiles.map(t => `${t.face}/${t.order}/${t.ix}/${t.iy}/b${radiusForScale(scale, t.order, driver.body?.authalicR).bucket}`).sort().join(',') + '@' + scheduler.mode;
       if (key !== lastViewKey) { lastViewKey = key; scheduler.request(tiles); }
     } catch (e) { if (errors.length < 20) errors.push(String(e.message || e)); }
     const cur = scheduler.currentTiles();
     hatch.setTiles(cur.filter(t => t.texture));
-    skippedNonFace1 = skippedThisFrame.size;   // per frame, not cumulative
     frameLog.push({ frame: frames, scale: Math.round(scale), order: sel.order,
       pending: scheduler.pending, shown: cur.filter(t => t.texture).length,
       blank: cur.filter(t => !t.texture).length, stale: cur.filter(t => t.stale).length });
@@ -177,7 +173,7 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
     stats() { const dem = driver.stats ? driver.stats() : null;
       return { requests: dem?.requests ?? 0, bytes: dem?.bytes ?? 0,
       frames, pumps, density: zoom.density, mode: scheduler.mode, errors,
-      capWarning, maxTiles, textureByteLimit, skippedNonFace1,
+      capWarning, maxTiles, textureByteLimit,
       zoomTransitions: zoom.transitions, scheduler: scheduler.stats(),
       dem, hatch: hatch.stats ? hatch.stats() : null,
       attribution: scheduler.attribution }; },

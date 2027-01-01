@@ -5,7 +5,7 @@
 // water colour: sea elevation is valid, about 0 m, not missing.
 // Tiles are textures baked once per tile (relief-texture.js).
 // Strength is overlay opacity; the shading constants do not change.
-// Face 1 only for now; other faces are skipped by the module.
+// All 12 faces; the geometry below is face-generic.
 import { ecef, faceToLonLat } from "./hpx.js";
 import { toView } from "./view.js";
 
@@ -30,8 +30,8 @@ export function createRelief(tiles, {opacity=1}={}) { // tiles: [{face,order,ix,
   // + texture identity; set/order changes rebuild only the diff.
   const texIds = new WeakMap(); let nextTexId = 1;
   const texId = tex => { if (!texIds.has(tex)) texIds.set(tex, nextTexId++); return texIds.get(tex); };
-  const keyOfTile = t => `${bodyKey}/${t.order}/${t.ix}/${t.iy}/${t.bucket??''}/${t.mode??''}/${t.neighbourMask??''}/x${texId(t.texture)}`;
-  let prog = null, uni = null, lastGl = null, bodyKey = "", current = tiles.filter(t=>t.texture && t.face===1);
+  const keyOfTile = t => `${bodyKey}/${t.face}/${t.order}/${t.ix}/${t.iy}/${t.bucket??''}/${t.mode??''}/${t.neighbourMask??''}/x${texId(t.texture)}`;
+  let prog = null, uni = null, lastGl = null, bodyKey = "", current = tiles.filter(t=>t.texture);
   const cache = new Map(); // key -> built
   let builds = 0, reuses = 0;
   function buildOne(gl, t, body) {
@@ -100,7 +100,7 @@ export function createRelief(tiles, {opacity=1}={}) { // tiles: [{face,order,ix,
   };
   relief.opacity = opacity;
   relief.setTiles = (next) => {
-    current = next.filter(t=>t.texture && t.face===1);
+    current = next.filter(t=>t.texture);
   };
   relief.stats = () => ({ vaoBuilds: builds, vaoReuses: reuses, vaoCached: cache.size });
   relief.invalidate = () => { prog = null; uni = null; cache.clear(); current = []; };

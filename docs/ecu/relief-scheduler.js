@@ -196,9 +196,8 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
 
   function request(tiles) { wanted.clear(); prefetchWanted.clear(); // new view replaces wanted set; shown old tiles stay while pending (pan/zoom no blank)
     for (const t of tiles) {
-      if ((t.face ?? 1) !== 1) continue;   // face 1 only for now; skip that tile
       const bucket = radiusForScale(t.scaleDenominator, t.order, driver.body?.authalicR).bucket;
-      const req = { ...t, face: 1, bucket, mode };
+      const req = { ...t, face: t.face ?? 1, bucket, mode };
       (req.prefetch ? prefetchWanted : wanted).set(tileId(req), req); requests++; requestedOrders[req.order]=(requestedOrders[req.order]||0)+1;
       const keyPrefix = `${mode}/` + reliefKey(req, bucket, '');
       const ready = [...textures.map.entries()]
@@ -255,7 +254,7 @@ export function createReliefScheduler({ gl, driver, budgetMs = 8, mode = 'rrim',
         const t = req.mode === 'tint' ? tintTexture(gl, grid, tintStops) : reliefTexture(gl, grid);
         if (req.mode === 'tint') { tintCalls++; lastTint = t.tint; }
         lastGlError = t.glError; stateDiffs = t.stateDiffs;
-        entry = { face: 1, order: req.order, ix: req.ix, iy: req.iy,
+        entry = { face: req.face, order: req.order, ix: req.ix, iy: req.iy,
           bucket: req.bucket, mode: req.mode, neighbourMask: grid.neighbourMask,
           texture: t.texture, uvRect: t.uvRect, size: t.size };
         textures.set(tk, entry, Math.ceil(t.size * t.size * 4 * 4 / 3));   // with mipmaps
