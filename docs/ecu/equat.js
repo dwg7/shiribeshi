@@ -7,6 +7,9 @@ import { interleave } from "./hpx.js";
 import { PLANES } from "./yozora.js";
 
 const HEAD = 16384, GZIP = 2, MLT = 6;
+// Declared lengths are capped before reading (real bundles: ~1 KB / ~0.3 KB,
+// hokkaido/osm-world-1, 2027-01-01): a lazy bundle must not eat memory on a claim.
+const META_CAP = 1 << 20, ROOT_CAP = 64 << 20;
 const fail = (why) => { throw new Error("ecu: " + why); };
 
 const nameOf = (url) => String(url).split(/[?#]/)[0].split("/").pop() || String(url);
@@ -15,18 +18,28 @@ export class Equat {
 	requests = 0;
 	bytes = 0;
 	#leaves = new Map();
+	#ac = new AbortController();
+	close() { this.#ac.abort(); }
 
 	/** any: do not ask for the layers of the yozora schema.
 	 *  autoload: the page's kind -> entry table (interfaces.md). A bundle whose kind is in it
 	 *  is not checked as a vector bundle; ecu.js hands it to that entry's loader. */
 	static async open(url, any, autoload) {
-		try { return await Equat.#open(url, any, autoload); } catch (e) { throw new Error(`${e.message} (${nameOf(url)})`, { cause: e }); }
+		const e = Equat.start(url, any, autoload);
+		await e.ready;
+		return e;
 	}
-	static async #open(url, any, autoload) {
-		if (/(\/|\.json|\.pmtiles)$/i.test(String(url).split(/[?#]/)[0])) fail("this looks like a bundle of 12 PMTiles files or its catalog. ecu opens one .equat file. Pack the bundle with `equat pack` first.");
+	/** Begin opening without waiting: counts are live, `ready` settles when
+	 *  the kind is known, close() aborts the reads. */
+	static start(url, any, autoload) {
 		const e = new Equat();
 		e.url = String(url); e.name = nameOf(url);
-		await e.#init(any, autoload);
+		e.ready = (async () => {
+			if (/(\/|\.json|\.pmtiles)$/i.test(e.url.split(/[?#]/)[0])) fail("this looks like a bundle of 12 PMTiles files or its catalog. ecu opens one .equat file. Pack the bundle with `equat pack` first.");
+			await e.#init(any, autoload);
+			return e;
+		})().catch((err) => { throw new Error(`${err.message} (${e.name})`, { cause: err }); });
+		e.ready.catch(() => {});   // an abandoned start must not go unhandled; awaiters still see it
 		return e;
 	}
 
@@ -41,7 +54,8 @@ export class Equat {
 		this.minOrder = b[0x64]; this.maxOrder = b[0x65];
 		this.center = [deg(0x77), deg(0x7b)];
 		for (const z of [this.zip, this.tileZip]) if (z > GZIP) fail("this file uses brotli or zstd. ecu reads gzip only.");
-		const meta = u64(32) ? JSON.parse(new TextDecoder().decode(await unzip(await this.#range(u64(24), u64(32)), this.zip))) : {};
+		if (u64(32) > META_CAP) fail(`the metadata claims ${u64(32)} bytes. ecu reads at most ${META_CAP}.`);
+		const meta = u64(32) ? JSON.parse(new TextDecoder().decode(await unzip(await this.#range(u64(24), u64(32)), this.zip, META_CAP))) : {};
 		if (meta.kind !== undefined) {
 			// a module bundle: the catalog names its kind, the page's table says what loads for it.
 			// Nothing in the metadata is an instruction; in particular no URL in it is ever imported.
@@ -56,14 +70,15 @@ export class Equat {
 		const layers = meta.layers ?? meta.vector_layers?.map((l) => l.id);
 		if (!any && layers && !layers.some((l) => PLANES.includes(l))) fail(`the layers (${layers.slice(0, 3).join(", ")}, …) are not in the yozora schema.`);
 		this.attribution = String(meta.attribution ?? meta.source ?? "");
-		this.root = directory(await unzip(await this.#range(u64(8), u64(16)), this.zip));
+		if (u64(16) > ROOT_CAP) fail(`the root directory claims ${u64(16)} bytes. ecu reads at most ${ROOT_CAP}.`);
+		this.root = directory(await unzip(await this.#range(u64(8), u64(16)), this.zip, ROOT_CAP));
 	}
 
 	async #range(offset, length, first) {
 		if (this.head && offset + length <= this.head.length) return this.head.subarray(offset, offset + length);
 		this.requests++;
 		// Chromium makes Range requests to one URL wait for each other behind its HTTP cache, so do not use that cache
-		const r = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, cache: "no-store" });
+		const r = await fetch(this.url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` }, cache: "no-store", signal: this.#ac.signal });
 		if (r.status !== 206) { r.body?.cancel(); fail(r.ok ? "this server does not support HTTP Range requests." : `HTTP ${r.status}`); }
 		const etag = r.headers.get("etag");
 		if (first) this.etag = etag; else if (etag !== this.etag) { r.body?.cancel(); fail("the file changed while it was open. Load the page again."); }
@@ -98,9 +113,17 @@ export class Equat {
 	async read(e) { return unzip(await this.#range(this.dataOffset + e.offset, e.length), this.tileZip); }
 }
 
-async function unzip(b, how) {
-	if (how !== GZIP) return b;
-	return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+async function unzip(b, how, cap = Infinity) {
+	if (how !== GZIP) { if (b.length > cap) fail(`this part expands to more than ${cap} bytes.`); return b; }
+	const parts = []; let total = 0;
+	for await (const part of new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))) {
+		total += part.length;
+		if (total > cap) fail(`this part expands to more than ${cap} bytes.`);
+		parts.push(part);
+	}
+	const out = new Uint8Array(total); let at = 0;
+	for (const part of parts) { out.set(part, at); at += part.length; }
+	return out;
 }
 
 /** Directory: a count, then the id steps, run lengths, lengths and offsets, all as varints */

@@ -94,22 +94,26 @@ try {
     stats() { return real ? real.stats()
       : { requests: 0, bytes: 0, loading: !marks.failedAt }; },
   };
-  const map = await Ecu.open(canvas, [bundle, demUrl], {
+  const map = await Ecu.open(canvas, [bundle, { url: demUrl, lazy: true }], {
     scale: scale0, center: center0,
     autoload: {
       'raster-dem': {
         name: 'relief', hatch: 1, slot: 'ground',
         attribution: RELIEF_ATTRIBUTION,
-        load: async ({ canvas, url }) => {
+        load: async ({ canvas, url, meta, head, etag }) => {
           // Late load: relief JS is read only after the first
           // picture, so DEM loading never blocks display start.
           await firstPictureP;
           marks.loadStart = performance.now();
-          const driverP = import('./ecu/dem.js').then(async ({ dem }) => {
+          const driverP = import('./ecu/dem.js').then(({ demLazy }) => {
             // Elevation: hokkaido.equat (9,057,215,033 bytes) read
-            // by HTTP Range only.
-            driver = await dem(url);
-            marks.demOpenedAt = performance.now();
+            // by HTTP Range only. Lazy: the driver returns at once
+            // (head/meta are the core's kind-check reads, reused);
+            // the root directory and tiles are read in the
+            // background and counted by the odometer as they come.
+            driver = demLazy(url, { meta, head, etag });
+            driver.ready.then(() => { marks.demOpenedAt = performance.now(); },
+              () => {});
             return driver;
           });
           const reliefP = import('./ecu/relief.js').then(({ relief }) => {

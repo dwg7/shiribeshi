@@ -20,25 +20,38 @@ const REST = 120;      // ms without a change of scale before new names come
 const BUDGET = 12;     // ms per frame to hand tiles to the GPU
 
 export class Ecu {
-	/** urls: .equat files, the first at the bottom. If one cannot be drawn, none is opened.
-	 *  options: scale, center: [lon, lat], yozora(layer, props, type) for data that is not in the yozora schema,
-	 *  style: a table of colours (nightsky.js), renderer(canvas, again): makes what draws, or a Promise of it (globe.js),
-	 *  modules: parts a page hands over (documents/notes/interfaces.md). The core imports none of them.
-	 *  autoload: kind -> { name, hatch, attribution, load } for bundles that are not vector bundles.
-	 *  The page writes the table; a bundle only names its kind. Loading never blocks the first picture. */
+	/** urls: .equat files, first at the bottom. A plain URL is required: if it cannot
+	 *  be drawn, none is opened. { url, lazy: true } may arrive late (interfaces.md):
+	 *  its head/metadata are read in the background, it must turn out to be a module
+	 *  bundle, and it never counts as the vector bundle a map needs.
+	 *  options: scale, center: [lon, lat], yozora(layer, props, type), style (nightsky.js),
+	 *  renderer(canvas, again) (globe.js), modules (interfaces.md; the core imports none),
+	 *  autoload: kind -> { name, hatch, attribution, load }. The page writes the table;
+	 *  a bundle only names its kind. Loading never blocks the first picture. */
 	static async open(canvas, urls, options = {}) {
 		for (const [kind, entry] of Object.entries(options.autoload ?? {}))
 			if (entry?.slot !== undefined && entry.slot !== "ground")
 				throw new Error(`ecu: autoload slot "${entry.slot}" for "${kind}" is not known. The one slot is "ground".`);
-		const opened = await Promise.all([urls].flat().map((u) => Equat.open(u, !!options.yozora, options.autoload)));
-		if (!opened.length) throw new Error("ecu: no .equat file was given.");
-		const files = opened.filter((f) => !f.kind), stubs = opened.filter((f) => f.kind)
-			.map((f) => autoloadStub(options.autoload[f.kind], f, canvas));
-		if (!files.length) throw new Error("ecu: no vector .equat file was given. A module bundle needs a vector bundle under it.");
+		const given = [urls].flat().map((u) => (u && typeof u === "object" ? u : { url: u }));
+		if (!given.length || given.some((g) => !g.url)) throw new Error("ecu: no .equat file was given.");
+		// lazy bundles start reading now, in the background; required ones are awaited
+		const slots = given.map((g) => (g.lazy ? lazyStub(g.url, options, canvas) : null));
+		let opened;
+		try {
+			opened = await Promise.all(given.map((g, i) => slots[i] ?? Equat.open(g.url, !!options.yozora, options.autoload)));
+		} catch (e) { for (const s of slots) s?.close(); throw e; }
+		const files = opened.filter((f) => f && !f.kind && !f.autoload);
+		if (!files.length) {
+			for (const s of slots) s?.close();
+			throw new Error("ecu: no vector .equat file was given. A module bundle needs a vector bundle under it, declared as a required bundle.");
+		}
+		const stubs = opened.map((f, i) => slots[i] ?? (f.kind ? autoloadStub(options.autoload[f.kind], f, canvas) : null)).filter(Boolean);
 		let map;
 		const again = () => map?.go({});
-		map = new Ecu(canvas, files, { ...options, modules: [...[options.modules ?? []].flat(), ...stubs] },
-			await (options.renderer?.(canvas, again) ?? new Globe(canvas, again)));
+		try {
+			map = new Ecu(canvas, files, { ...options, modules: [...[options.modules ?? []].flat(), ...stubs] },
+				await (options.renderer?.(canvas, again) ?? new Globe(canvas, again)));
+		} catch (e) { for (const stub of stubs) stub.close(); throw e; }
 		for (const stub of stubs) stub.start();   // after the map exists: the first picture does not wait
 		return map;
 	}
@@ -64,6 +77,7 @@ export class Ecu {
 				if (m[k] !== undefined && typeof m[k] !== "function") throw new Error(`ecu: module ${k} must be a function.`);
 		}
 		this.globe = globe;
+		for (const m of this.modules) if (m.autoload) m.credit = (a) => this.#credit(a);   // a lazy bundle's source line arrives late
 		this.names = names(canvas);
 		this.#note();
 		this.style = style;
@@ -228,15 +242,13 @@ export class Ecu {
 		this.gauge = box.appendChild(document.createElement("div"));
 		this.gauge.style.cssText = "padding:4px 8px;white-space:pre-line;font-variant-numeric:tabular-nums" + plate;
 		this.gauge.hidden = true;
-		// some bundles write their attribution as HTML: show its text only. A line shows while a file that has it is on the screen
+		// some bundles write their attribution as HTML: show its text only. A line shows while a file that has it is on the screen.
+		// A lazy bundle's line is added when its kind is known, hidden, and shows with its module (see #credit).
 		const credit = box.appendChild(document.createElement("div"));
 		credit.style.cssText = "padding:0 8px" + plate;
-		this.credits = [...new Set([...this.files.map((f) => f.attribution), ...this.modules.map((m) => m.attribution).filter(Boolean)])].map((a) => {
-			const line = credit.appendChild(document.createElement("div"));
-			line.textContent = new DOMParser().parseFromString(a, "text/html").body.textContent;
-			line.hidden = true;
-			return [line, a];
-		});
+		this.creditBox = credit; this.credits = [];
+		for (const a of [...this.files.map((f) => f.attribution), ...this.modules.map((m) => m.attribution)])
+			this.#credit(a);
 		const row = box.appendChild(document.createElement("div"));
 		// the size of MapLibre's NavigationControl: 29 px, one plate, a thin line between the buttons. The colours stay under those of the map
 		row.style.cssText = "display:flex;box-shadow:0 0 0 1px rgba(128,128,128,.3)" + plate;
@@ -255,6 +267,14 @@ export class Ecu {
 		this.button.style.padding = "0 8px";
 		for (const b of [this.button, info]) b.style.cssText += "border-left:1px solid rgba(128,128,128,.3);border-radius:0";
 		this.canvas.nextSibling.after(box);
+	}
+	/** Add a source line, hidden, unless it is already there. Text only, never HTML. */
+	#credit(a) {
+		if (!a || this.credits.some(([, had]) => had === a)) return;
+		const line = this.creditBox.appendChild(document.createElement("div"));
+		line.textContent = new DOMParser().parseFromString(a, "text/html").body.textContent;
+		line.hidden = true;
+		this.credits.push([line, a]);
 	}
 	#gauge(waiting) {
 		this.dial(waiting, this.#failed);
@@ -324,13 +344,16 @@ export class Ecu {
 			attribution: [file.attribution, entry?.attribution].filter(Boolean).join("; "),   // data credit, then the page's line
 			get name() { return real?.name ?? entry?.name ?? file.kind; },
 			get shown() { return real ? real.shown ?? 1 : 0; },
-			get pending() { return real ? real.pending ?? 0 : stub.error ? 0 : 1; },
+			get pending() { return stub.error ? 0 : real ? real.pending ?? 0 : 1; },
 			frame(args) { return real ? real.frame?.(args) : { pending: stub.error ? 0 : 1 }; },
 			draw(...args) { real?.draw?.(...args); },
 			stats() {
-				if (real) return real.stats?.() ?? {};
-				return stub.error ? { requests: 0, bytes: 0, error: String(stub.error.message ?? stub.error) }
-					: { requests: 0, bytes: 0, loading: true };
+				// odometer: the core's kind-check reads plus the module's
+				const base = { requests: file.requests ?? 0, bytes: file.bytes ?? 0 };
+				if (real) { const said = real.stats?.() ?? {};
+					return { ...said, requests: base.requests + (said.requests ?? 0), bytes: base.bytes + (said.bytes ?? 0) }; }
+				return stub.error ? { ...base, error: String(stub.error.message ?? stub.error) }
+					: { ...base, loading: true };
 			},
 			close() { closed = true; real?.close?.(); },
 			start() {
@@ -338,17 +361,59 @@ export class Ecu {
 				started = true;
 				if ((entry?.hatch ?? 1) !== 1) { stub.error = new Error(`ecu: autoload hatch ${entry.hatch} for "${file.kind}" is not hatch 1.`); return; }
 				if (typeof entry?.load !== "function") { stub.error = new Error(`ecu: autoload entry for "${file.kind}" has no load function.`); return; }
-				Promise.resolve().then(() => entry.load({ canvas, url: file.url, kind: file.kind, meta: file.meta })).then((m) => {
+				Promise.resolve().then(() => entry.load({ canvas, url: file.url, kind: file.kind, meta: file.meta, head: file.head, etag: file.etag })).then((m) => {
 					if (!m || typeof m !== "object") throw new Error("ecu: a module is an object (documents/notes/interfaces.md).");
 					for (const k of ["frame", "draw", "stats", "close"])
 						if (m[k] !== undefined && typeof m[k] !== "function") throw new Error(`ecu: module ${k} must be a function.`);
 					if (closed) { m.close?.(); return; }   // the map is gone: free it, never draw with it
 					real = m;
+					// swapped in before its data opened: an early ready
+					// failure is a load failure, held for the next frame
+					m.ready?.catch?.((e) => { if (!closed && !(real.shown > 0)) stub.error = e instanceof Error ? e : new Error(String(e)); });
 				}).catch((e) => { if (!closed) stub.error = e instanceof Error ? e : new Error(String(e)); });
 			},
 		};
 		return stub;
 	}
+
+/** Placeholder for a { url, lazy: true } bundle while its kind is unknown
+ *  (interfaces.md): pending 1, shown 0, no attribution yet, stats are the
+ *  reads as they happen. Becomes an autoload stub, or one error. */
+export function lazyStub(url, options, canvas) {
+	// any=true: a lazy bundle is never drawn as vector, so vector checks are
+	// moot; a vector bundle is refused as one, whatever its layers
+	const file = Equat.start(url, true, options.autoload);
+	let inner = null, closed = false, started = false, error = null;
+	const stub = {
+		autoload: true, reported: false, credit: null,
+		get error() { return error ?? inner?.error ?? null; },
+		set error(e) { error = e; },
+		get attribution() { return inner?.attribution ?? ""; },
+		get name() { return inner?.name ?? file.name; },
+		get shown() { return inner?.shown ?? 0; },
+		get pending() { return stub.error ? 0 : inner ? inner.pending : 1; },
+		frame(args) { return inner ? inner.frame(args) : { pending: stub.error ? 0 : 1 }; },
+		draw(...args) { inner?.draw(...args); },
+		stats() {
+			if (inner) return inner.stats();
+			const base = { requests: file.requests, bytes: file.bytes };
+			return stub.error ? { ...base, error: String(stub.error.message ?? stub.error) } : { ...base, loading: true };
+		},
+		close() { closed = true; file.close(); inner?.close(); },
+		start() { started = true; inner?.start(); },
+	};
+	file.ready.then((f) => {
+		if (closed) return;
+		if (!f.kind) {
+			stub.error = new Error(`ecu: the lazy bundle "${f.name}" turned out to be a vector bundle. Declare it as a required bundle (a plain URL), not { lazy: true }.`);
+			return;
+		}
+		inner = autoloadStub(options.autoload[f.kind], f, canvas);
+		stub.credit?.(inner.attribution);   // hidden; it shows with the module
+		if (started) inner.start();
+	}, (e) => { if (!closed) stub.error = e instanceof Error ? e : new Error(String(e)); });
+	return stub;
+}
 
 const wrap = (lon) => (lon >= -180 && lon < 180 ? lon : ((lon + 540) % 360 + 360) % 360 - 180);
 /** Forget the oldest entries that this frame did not use */

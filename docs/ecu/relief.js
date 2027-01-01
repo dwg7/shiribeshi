@@ -158,8 +158,9 @@ export function relief({ canvas, gl = canvas?.getContext('webgl2',
     name: 'relief',
     draw: (gl2, cam, scale, dpr) => hatch(gl2, cam, scale, dpr),
     get shown() { return scheduler.shownCount; },
+    ready: driver.ready ?? Promise.resolve(),
     close() { canvas?.removeEventListener?.('webglcontextlost', onLost);
-      scheduler.close(); hatch.close?.(); disposeReliefRenderer(gl); },
+      scheduler.close(); hatch.close?.(); disposeReliefRenderer(gl); driver.close?.(); },
     frame, scheduler, hatch, zoom, frameLog,
     get mode() { return scheduler.mode; },
     // Toggle tint/RRIM. Old mode stays shown (stale) until the new

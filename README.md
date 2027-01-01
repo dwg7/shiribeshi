@@ -13,7 +13,7 @@ library and the relief module live in dwg7/ecu.
   `osm-world-1.equat` (dwg7/mix). Neither bundle is downloaded whole.
 - `docs/ecu/` — vendored, unmodified copy of dwg7/ecu `docs/ecu/`
   (core, hatch, hpxd driver, relief module) at ecu main
-  `4032524`; see `docs/ecu/VENDORED.md`. No local patches: site code
+  `212f645`; see `docs/ecu/VENDORED.md`. No local patches: site code
   only chooses bundles, UI, defaults and the autoload table
   (below). Experiments happen here; ecu changes
   land in dwg7/ecu first and this copy is updated wholesale.
@@ -161,3 +161,11 @@ One throttled run (150 ms / 1.6 Mbit/s): first picture 4,883 ms
 (stage-1 median was 3,316 ms; single run, proxy variance included),
 settle 49,675 ms. Real-GPU frame time, direct browser Range/CORS
 and visual pop-in on a real device remain unverified.
+
+Lazy bundles (2027-01-01): ecu main `212f645` (PR #27) vendored
+wholesale; `docs/map.html` declares the DEM bundle as
+`{ url: demUrl, lazy: true }`, so neither `Ecu.open` nor the swap
+waits on DEM head/metadata/root reads. The loader receives the
+core's kind-check reads (`meta`, `head`, `etag`) and `demLazy`
+returns at once; root and tiles are read in the background and
+counted by the odometer as they come.
