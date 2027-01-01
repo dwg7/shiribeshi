@@ -43,6 +43,7 @@
 // the entry below, and loading never blocks the first picture.
 import { Ecu } from './ecu/ecu.js';
 import { parseHash, formatHash } from './hash.js';
+import { installGestures } from './gestures.js';
 
 const HOKKAIDO_DEM_URL =
   'https://data.source.coop/smartmaps/foil4gr1/yotei/hokkaido.equat';
@@ -199,6 +200,9 @@ try {
     if (readout.textContent !== s) readout.textContent = s;
   });
   sync(); map.go({});
+  // MapLibre-style touch gestures (double-tap, tap-then-drag zoom,
+  // two-finger tap), prototyped as site code; see gestures.js.
+  window.__gestures = installGestures(canvas, map);
   // Verification hooks (also handy in a console).
   window.__map = map; window.__relief = relief;
   window.__driver = () => driver;
